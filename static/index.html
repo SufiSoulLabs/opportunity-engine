@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Opportunity Engine — measured marketplace gaps</title>
+  <meta name="description" content="Paste a marketplace URL. Get niches ranked by risk-adjusted expected value from measured listing data, with kill-switch validation tests." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="/" id="brand-link"><span class="brand-mark" aria-hidden="true">◐</span> Opportunity Engine</a>
+      <nav class="topnav">
+        <button class="link-btn" id="history-btn" type="button">Past runs</button>
+        <button class="link-btn" id="method-btn" type="button">Method</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero" id="hero">
+      <h1>Find the gap in the data,<br /><em>not in the narrative.</em></h1>
+      <p class="lede">Paste a marketplace URL. Every listing is pulled and grouped into niches. Niches that fail a hard gate are dropped, and the rest are ranked by a conservative estimate of month-12 revenue. No LLM produces a score.</p>
+
+      <form class="search" id="analyze-form" autocomplete="off">
+        <div class="field grow">
+          <label for="url-input">Marketplace URL</label>
+          <input id="url-input" name="url" type="text" placeholder="wordpress.org/plugins  ·  apify.com/store" required />
+        </div>
+        <div class="field">
+          <label for="focus-input">Focus <span class="muted">(optional)</span></label>
+          <input id="focus-input" name="focus" type="text" placeholder="e.g. woocommerce" />
+        </div>
+        <div class="field narrow">
+          <label for="max-input">Listings</label>
+          <input id="max-input" name="max" type="number" min="100" max="10000" step="100" placeholder="auto" />
+        </div>
+        <button class="btn-primary" id="analyze-btn" type="submit">Analyze</button>
+      </form>
+      <div class="examples" id="examples">
+        <span class="muted">Try</span>
+        <button type="button" class="chip" data-url="https://wordpress.org/plugins/">wordpress.org/plugins</button>
+        <button type="button" class="chip" data-url="https://wordpress.org/plugins/tags/woocommerce/">WP · woocommerce</button>
+        <button type="button" class="chip" data-url="https://apify.com/store">apify.com/store</button>
+        <button type="button" class="chip" data-url="https://apify.com/store?search=linkedin">Apify · linkedin</button>
+      </div>
+    </section>
+
+    <section class="progress hidden" id="progress" aria-live="polite">
+      <div class="progress-head"><span class="spinner" aria-hidden="true"></span><span id="progress-title">Analyzing…</span></div>
+      <ol class="log" id="log"></ol>
+    </section>
+
+    <section class="error hidden" id="error" role="alert"></section>
+
+    <section class="results hidden" id="results">
+      <div class="summary" id="summary"></div>
+      <div class="cards" id="cards"></div>
+
+      <details class="panel" id="ranked-panel">
+        <summary><span>All surviving niches</span><span class="count" id="ranked-count"></span></summary>
+        <div class="table-wrap"><table class="data" id="ranked-table"></table></div>
+      </details>
+      <details class="panel" id="killed-panel">
+        <summary><span>Killed by gates</span><span class="count" id="killed-count"></span></summary>
+        <div class="table-wrap"><table class="data" id="killed-table"></table></div>
+      </details>
+      <details class="panel" id="assumptions-panel">
+        <summary><span>Assumptions in this run</span><span class="tag tag-assume">not measured</span></summary>
+        <div id="assumptions"></div>
+      </details>
+    </section>
+  </main>
+
+  <dialog id="method-dialog" class="dialog">
+    <form method="dialog"><button class="dialog-close" aria-label="Close" id="method-close">×</button></form>
+    <h2>Method</h2>
+    <ol class="method">
+      <li><b>Ingest.</b> Pull every listing in scope from the platform's public API: installs or users, ratings, last update, support threads, and 7/30/90-day users.</li>
+      <li><b>Cluster.</b> Group listings into niches using TF-IDF and k-means. The niche is what gets ranked, not a single product.</li>
+      <li><b>Measure.</b> Total demand, momentum (download trend or recent-user ratio compared with the platform median), the number of quality incumbents, how much demand is displaceable, how concentrated the niche is, and how much demand sits on abandoned listings.</li>
+      <li><b>Gate.</b> Kill any niche that is too small, shrinking, or already saturated by quality incumbents. A strength in one area cannot make up for a failed gate.</li>
+      <li><b>EV.</b> Month-12 MRR = displaceable demand × entrant capture × momentum × ramp × monetization × durability, simulated 4,000 times. Niches are ranked by the <b>P25</b> outcome (a conservative low-end case), and stability is the share of simulations in which a niche lands in the top 3.</li>
+      <li><b>Explain.</b> Recent negative reviews of the incumbents are grouped into complaint themes. If an LLM is enabled, it reads the review text only and never sets numbers.</li>
+      <li><b>Learn.</b> Every run saves a snapshot, so repeat runs can measure real growth. Logged pass/kill outcomes become the data used to refit the assumptions.</li>
+    </ol>
+    <p class="muted small"><span class="tag tag-measured">measured</span> comes from platform data. <span class="tag tag-assume">assumption</span> is a parameter in <code>config.py</code> that calibration should refit.</p>
+  </dialog>
+
+  <dialog id="history-dialog" class="dialog">
+    <form method="dialog"><button class="dialog-close" aria-label="Close" id="history-close">×</button></form>
+    <h2>Past runs</h2>
+    <ul class="history" id="history-list"></ul>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

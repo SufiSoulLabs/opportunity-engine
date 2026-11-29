@@ -1,0 +1,213 @@
+"""Deterministic measurement of every niche. No LLM touches anything in here."""
+from __future__ import annotations
+
+import math
+import re
+from statistics import median
+from typing import Optional
+
+from . import config
+from .adapters.wordpress import days_since
+from .models import Listing, Niche
+
+
+# ----------------------------------------------------------------------------
+# Listing level
+# ----------------------------------------------------------------------------
+def classify_listing(l: Listing) -> str:
+    q = config.QUALITY[l.platform]
+    rated = l.rating is not None and l.num_ratings >= q["min_ratings"]
+    if l.platform == "wordpress":
+        age = days_since(l.last_updated)
+        if age is not None and age > config.ABANDONED_DAYS:
+            return "abandoned"
+        fresh = age is not None and age <= q["max_days_since_update"]
+        if rated and l.rating >= q["min_rating"] and fresh:
+            return "quality"
+    else:  # apify
+        if l.extra.get("notice", "NONE") != "NONE":
+            return "abandoned"
+        if rated and l.rating >= q["min_rating"]:
+            return "quality"
+    if rated and l.rating < config.WEAK_RATING:
+        return "weak"
+    if rated:
+        return "mixed"
+    return "unproven"
+
+
+def _clip(x: float, lo: float = 0.2, hi: float = 5.0) -> float:
+    return max(lo, min(hi, x))
+
+
+def assign_apify_momentum(listings: list[Listing]) -> None:
+    """Momentum = recent-user ratios normalized to the platform median (1.0 = typical)."""
+    r30 = [(l, l.extra["users30"] / l.extra["users90"]) for l in listings if l.extra.get("users90", 0) >= 20]
+    r7 = [(l, l.extra["users7"] / l.extra["users30"]) for l in listings if l.extra.get("users30", 0) >= 10]
+    if not r30:
+        return
+    m30 = median(r for _, r in r30) or 1e-9
+    m7 = (median(r for _, r in r7) or 1e-9) if r7 else None
+    idx7 = {id(l): r / m7 for l, r in r7} if m7 else {}
+    for l, r in r30:
+        a = r / m30
+        b = idx7.get(id(l))
+        l.momentum = _clip(math.sqrt(a * b) if b else a)
+
+
+def assign_wp_momentum(listings: list[Listing], trends: dict[str, float]) -> None:
+    if not trends:
+        return
+    med = median(trends.values()) or 1e-9
+    for l in listings:
+        if l.id in trends:
+            l.momentum = _clip(trends[l.id] / med)
+
+
+# ----------------------------------------------------------------------------
+# Niche level
+# ----------------------------------------------------------------------------
+def _wgeo(pairs: list[tuple[float, float]]) -> Optional[float]:
+    tw = sum(w for _, w in pairs)
+    if tw <= 0:
+        return None
+    return math.exp(sum(w * math.log(v) for v, w in pairs) / tw)
+
+
+def platform_risk(niche: Niche, platform: str) -> tuple[str, list[str]]:
+    top = sorted(niche.listings, key=lambda l: -l.demand)[:8]
+    hay = " ".join(niche.keywords + [l.title for l in top]).lower()
+    hits: dict[str, list[str]] = {"HIGH": [], "MEDIUM": []}
+    for level, words in config.PLATFORM_RISK_KEYWORDS.get(platform, {}).items():
+        for w in words:
+            if re.search(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])", hay):
+                hits[level].append(w)
+    if hits["HIGH"]:
+        return "HIGH", hits["HIGH"]
+    if hits["MEDIUM"]:
+        return "MEDIUM", hits["MEDIUM"]
+    return "LOW", []
+
+
+def measure(niche: Niche, platform: str) -> dict:
+    L = niche.listings
+    for l in L:
+        l.status = classify_listing(l)
+    D = sum(l.demand for l in L)
+    shares = sorted((l.demand / D for l in L), reverse=True) if D > 0 else []
+    hhi = sum(s * s for s in shares) if shares else 1.0
+    quality = [l for l in L if l.status == "quality"]
+    displaceable = sum(l.demand * config.DISPLACEABLE_WEIGHT[l.status] for l in L)
+
+    def dshare(pred) -> float:
+        return (sum(l.demand for l in L if pred(l)) / D) if D > 0 else 0.0
+
+    mom_pairs = [(l.momentum, l.demand) for l in L if l.momentum and l.demand > 0]
+    coverage = (sum(w for _, w in mom_pairs) / D) if D > 0 else 0.0
+    momentum = _wgeo(mom_pairs) if coverage >= 0.3 else None
+
+    leader = max(L, key=lambda l: l.demand)
+    m: dict = {
+        "listings": len(L),
+        "demand": D,
+        "top3_share": sum(shares[:3]),
+        "hhi": hhi,
+        "effective_competitors": 1.0 / hhi if hhi > 0 else len(L),
+        "quality_count": len(quality),
+        "quality_demand_share": dshare(lambda l: l.status == "quality"),
+        "displaceable_demand": displaceable,
+        "underserved_share": displaceable / D if D > 0 else 0.0,
+        "abandoned_share": dshare(lambda l: l.status == "abandoned"),
+        "gap_ratio": D / (1 + len(quality)),
+        "momentum": momentum,
+        "momentum_coverage": coverage,
+        "leader": {"title": leader.title, "url": leader.url, "demand": leader.demand,
+                   "rating": leader.rating, "num_ratings": leader.num_ratings, "status": leader.status,
+                   "share": leader.demand / D if D > 0 else 0},
+        "status_counts": {s: sum(1 for l in L if l.status == s)
+                          for s in ("quality", "mixed", "unproven", "weak", "abandoned")},
+    }
+
+    rated = [l for l in L if l.rating is not None and l.num_ratings > 0]
+    if platform == "wordpress":
+        tot = sum(sum(int(v) for v in (l.extra.get("ratings") or {}).values()) for l in L)
+        neg = sum(int((l.extra.get("ratings") or {}).get(k, 0)) for l in L for k in ("1", "2"))
+        thr = sum(l.extra.get("support_threads", 0) for l in L)
+        res = sum(l.extra.get("support_threads_resolved", 0) for l in L)
+        m["negative_review_share"] = neg / tot if tot else None
+        m["unresolved_support_share"] = (1 - res / thr) if thr >= 10 else None
+        m["new_entrant_share"] = dshare(lambda l: (days_since(l.added) or 99999) <= 3 * 365)
+    else:
+        m["negative_review_share"] = None
+        if rated:
+            w = sum(l.demand for l in rated) or 1
+            m["avg_rating"] = sum(l.rating * l.demand for l in rated) / w
+        m["new_entrant_share"] = dshare(
+            lambda l: l.extra.get("users_total", 0) <= 1.5 * max(l.extra.get("users90", 0), 1))
+        models: dict[str, int] = {}
+        for l in L:
+            pm = l.extra.get("pricing", {}).get("model", "FREE")
+            models[pm] = models.get(pm, 0) + 1
+        m["pricing_models"] = models
+        ppk = [l.extra["pricing"].get("usd_per_1k_events") or l.extra["pricing"].get("usd_per_1k_results")
+               for l in L if l.extra.get("pricing")]
+        ppk = [p for p in ppk if p]
+        m["median_usd_per_1k"] = median(ppk) if ppk else None
+        m["paid_share"] = dshare(lambda l: l.extra.get("pricing", {}).get("model", "FREE") != "FREE")
+
+    level, words = platform_risk(niche, platform)
+    m["platform_risk"] = level
+    m["platform_risk_terms"] = words
+
+    if momentum is not None and len(L) >= 5:
+        m["confidence"] = "HIGH"
+    elif momentum is not None or len(L) >= 5:
+        m["confidence"] = "MEDIUM"
+    else:
+        m["confidence"] = "LOW"
+    niche.metrics = m
+    return m
+
+
+# ----------------------------------------------------------------------------
+# Gates
+# ----------------------------------------------------------------------------
+def apply_gates(niche: Niche, platform: str) -> list[str]:
+    g = config.GATES[platform]
+    m = niche.metrics
+    unit = config.ECONOMICS[platform]["unit"]
+    failed = []
+    if m["listings"] < g["min_listings"]:
+        failed.append(f"Too few listings ({m['listings']} < {g['min_listings']}) to call it a niche")
+    if m["demand"] < g["min_demand"]:
+        failed.append(f"Demand below floor ({m['demand']:,.0f} < {g['min_demand']:,} {unit})")
+    if m["momentum"] is not None and m["momentum"] < g["min_momentum"]:
+        failed.append(f"Shrinking: momentum {m['momentum']:.2f}× platform median (< {g['min_momentum']})")
+    if (m["underserved_share"] < g["saturated_underserved_share"]
+            and m["quality_count"] >= g["saturated_min_quality"]):
+        failed.append(f"Saturated: {m['quality_count']} quality incumbents hold "
+                      f"{1 - m['underserved_share']:.0%} of demand")
+    if config.STRICT_PLATFORM_RISK_GATE and m["platform_risk"] == "HIGH":
+        failed.append(f"Platform risk HIGH ({', '.join(m['platform_risk_terms'])})")
+    niche.gates_failed = failed
+
+    flags = []
+    if m["momentum"] is None:
+        flags.append("Momentum not measurable (low coverage) — assumed neutral, wider range")
+    if m["platform_risk"] != "LOW":
+        flags.append(f"Platform risk {m['platform_risk']}: {', '.join(m['platform_risk_terms'])}")
+    if m["abandoned_share"] >= 0.25:
+        flags.append(f"{m['abandoned_share']:.0%} of demand sits on abandoned listings")
+    if m["leader"]["share"] >= 0.7:
+        flags.append(f"One listing holds {m['leader']['share']:.0%} of demand — metrics mostly describe that product")
+    if m["leader"]["status"] in ("weak", "abandoned"):
+        flags.append(f"Leader is {m['leader']['status']} ({m['leader']['share']:.0%} share)")
+    leader = max(niche.listings, key=lambda l: l.demand)
+    brand = re.findall(r"[a-z0-9]+", (leader.author or "").lower())
+    if platform == "apify" and (leader.author or "").strip().lower() == "apify" and m["leader"]["share"] >= 0.3:
+        flags.append("Leader is built by Apify itself (platform owner competes here)")
+    elif brand and len(brand[0]) >= 4 and brand[0] in leader.title.lower() and m["leader"]["share"] >= 0.3:
+        flags.append(f"Leader looks first-party/official ({leader.author}) — its demand may be stickier "
+                     "than ratings suggest")
+    niche.flags = flags
+    return failed
