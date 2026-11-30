@@ -178,3 +178,148 @@ def test_platform_risk_word_boundaries():
     assert level == "LOW"  # "ai" must not match inside "email"/"maintenance"
     n2 = Niche(0, "sitemap", ["xml sitemap"], [wp("s", 1e5, 4, 20, 5)])
     assert metrics.platform_risk(n2, "wordpress")[0] == "HIGH"
+
+
+# ---------------------------------------------------------------------------
+# v3: data robustness, honest backtest, owner hazard + regime break, test loop
+# ---------------------------------------------------------------------------
+def test_apify_missing_usage_is_unknown_not_zero():
+    from app.adapters import apify
+    full = apify._to_listing({"id": "a", "title": "t", "stats": {"totalUsers30Days": 40}})
+    imp = apify._to_listing({"id": "b", "title": "t", "stats": {"totalUsers7Days": 7}})
+    miss = apify._to_listing({"id": "c", "title": "t", "stats": {}})
+    assert full.demand == 40 and full.extra["demand_source"] == "measured"
+    assert imp.demand == pytest.approx(30) and imp.extra["demand_source"] == "imputed"
+    assert miss.demand != miss.demand and miss.extra["demand_source"] == "missing"   # NaN, never 0
+
+
+def _bt_niches(mults, old_fn, seed=1, n_ent=120):
+    import random
+    rng = random.Random(seed)
+    ns = []
+    for i, mult in enumerate(mults):
+        n = Niche(i, f"n{i}", [], [])
+        recent = [(0.05, int(rng.random() < 0.05 * mult)) for _ in range(n_ent)]
+        n.metrics["cohort"] = {"old_expected": 4.0, "old_successes": old_fn(rng, mult), "_recent": recent}
+        ns.append(n)
+    return ns
+
+
+def test_backtest_ci_says_no_skill_on_noise_and_skill_on_signal():
+    from app import cohorts
+    mults = [0.3, 0.6, 2.5, 4.0] * 4
+    sig = cohorts.backtest(_bt_niches(mults, lambda r, m: round(4.0 * m)))
+    assert sig["status"] == "ok" and sig["skill"] and sig["skill_ci"][0] > 0
+    assert sig["configs_tried"] == len(config.PRIOR_GRID)
+    noise = cohorts.backtest(_bt_niches([1.0] * 16, lambda r, m: r.choice([0, 4, 8, 12]), seed=3))
+    assert noise["status"] == "ok" and not noise["skill"] and noise["skill_ci"][0] <= 0
+    assert "no measurable niche skill" in noise["verdict"]
+
+
+def _apify_listing(i, cats, demand=500):
+    return Listing("apify", f"a{i}", f"actor {i}", f"actor {i}", f"https://apify.com/x/a{i}", f"dev{i}", demand,
+                   4.6, 5, last_updated=NOW - timedelta(days=10), added=NOW - timedelta(days=400),
+                   extra={"categories": cats, "notice": "NONE", "users7": 100, "users30": demand,
+                          "users90": demand * 3, "users_total": demand * 5, "pricing": {"model": "FREE"}})
+
+
+def test_apify_crowded_area_is_gated_by_regime_break():
+    crowded = Niche(0, "ig", ["instagram"], [_apify_listing(i, ["INSTAGRAM", "SOCIAL_MEDIA"]) for i in range(4)]
+                    + [_apify_listing(9, ["REAL_ESTATE"])])
+    niche_ok = Niche(1, "jobs", ["jobs"], [_apify_listing(i, ["JOB_LISTINGS"]) for i in range(5)])
+    for n in (crowded, niche_ok):
+        metrics.measure(n, "apify")
+        metrics.apply_gates(n, "apify")
+    assert any(g.startswith("Rules changed") for g in crowded.gates_failed)
+    assert crowded.metrics["regime"]["share"] == pytest.approx(0.8)
+    assert not any(g.startswith("Rules changed") for g in niche_ok.gates_failed)
+
+
+def test_owner_entry_flags_and_cuts_durability():
+    def mk(nid, owner_recent):
+        n = _niche([wp(f"x{nid}{i}", 5e4, 3.5, 30, 20) for i in range(4)], nid)
+        _cohort(n, 40, 3, winners=[5_000, 8_000, 12_000])
+        n.metrics["cohort"]["owner_recent"] = owner_recent
+        metrics.apply_cohort_gates(n, "wordpress", 1e9)
+        return n
+    hit = mk(1, [{"title": "Official thing", "url": "u", "added": "2026-01-01"}])
+    clean = mk(2, [])
+    assert hit.metrics["owner_hazard"] and hit.flags[0].startswith("Platform owner entered recently")
+    assert not clean.metrics["owner_hazard"]
+    ev.simulate([hit, clean], "wordpress", PLAT)
+    assert hit.ev["if_works_mrr_p50"] < clean.ev["if_works_mrr_p50"]
+
+
+def test_bayes_update_direction():
+    from app import calibration
+    p = 0.05
+    assert calibration.bayes(p, True) > p > calibration.bayes(p, False)
+    # an uninformative test (equal likelihoods) changes nothing
+    assert calibration.bayes(p, True, 0.5, 0.5) == pytest.approx(p)
+
+
+@pytest.fixture
+def tmp_db(tmp_path, monkeypatch):
+    from app import store
+    monkeypatch.setattr(store, "DB_PATH", str(tmp_path / "t.db"))
+    return store
+
+
+def _run_with(store, run_id="r1"):
+    ranked = [{"label": "forms · contact", "keywords": ["contact form", "forms"], "ev": {"odds_p50": 0.04, "rank": 1,
+               "if_works_mrr_p50": 300}, "playbook": {"wedge": "w"}, "metrics": {"underserved_share": 0.4}},
+              {"label": "form builder · surveys", "keywords": ["form builder", "surveys"], "ev": {"odds_p50": 0.03,
+               "rank": 2, "if_works_mrr_p50": 200}},
+              {"label": "backup · migration", "keywords": ["backup"], "ev": {"odds_p50": 0.02, "rank": 3,
+               "if_works_mrr_p50": 100}}]
+    store.save_run(run_id, "u", "wordpress", "WP", 10, {"platform": "wordpress", "ranked": ranked})
+
+
+def test_preregistered_card_verdict_lock_and_pivots(tmp_db):
+    from app import calibration
+    store = tmp_db
+    _run_with(store)
+    card = {"run_id": "r1", "platform": "wordpress", "niche_label": "forms · contact",
+            "niche_keywords": ["contact form", "forms"], "p_engine": 0.04, "theory": "t", "hypothesis": "h",
+            "metric": "pre-orders", "threshold": 3, "deadline": "2026-12-13"}
+    tid = store.create_test(card)
+    assert store.get_test(tid)["intact"]
+    with pytest.raises(ValueError):
+        store.set_traction(tid, True)                 # can't follow up an open test
+    t = store.close_test(tid, 2, "close but no")
+    assert t["status"] == "kill"                      # verdict from the locked threshold
+    with pytest.raises(ValueError):
+        store.close_test(tid, 10, "retry")            # no rewriting results
+    s = calibration.summary("wordpress")
+    row = s["tests"][0]
+    assert row["niche_posterior"]["posterior"] < 0.04
+    assert [p["label"] for p in row["pivots"]] == ["form builder · surveys"]   # adjacent, gated survivors only
+    with store.conn() as c:                           # tampering with a locked field is detectable
+        c.execute("UPDATE tests SET threshold=1 WHERE id=?", (tid,))
+    assert not store.get_test(tid)["intact"]
+
+
+def test_personal_calibration_needs_enough_followups():
+    from app import calibration
+    tests = [{"status": "pass", "traction": 0, "p_engine": 0.05} for _ in range(3)]
+    cal = calibration.personal_multiplier(tests)
+    assert not cal["active"] and cal["multiplier"] == 1.0
+    tests = [{"status": "pass", "traction": 0, "p_engine": 0.2} for _ in range(10)]
+    cal = calibration.personal_multiplier(tests)
+    assert cal["active"] and cal["multiplier"] < 1.0
+
+
+def test_tests_api_round_trip(tmp_db):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    _run_with(tmp_db)
+    cl = TestClient(app)
+    d = cl.get("/api/tests/draft", params={"run_id": "r1", "label": "forms · contact"}).json()
+    assert d["threshold"] == config.KILL_METRIC["wordpress"][1] and d["p_engine"] == 0.04
+    body = {k: d[k] for k in ("theory", "hypothesis", "metric", "threshold", "deadline")}
+    t = cl.post("/api/tests", json={"run_id": "r1", "niche_label": "forms · contact", **body}).json()
+    assert t["p_engine"] == 0.04                      # prior comes from the stored run, not the client
+    r = cl.post(f"/api/tests/{t['id']}/result", json={"value": 5}).json()
+    assert r["status"] == "pass" and r["niche_posterior"]["posterior"] > 0.04
+    assert cl.post(f"/api/tests/{t['id']}/result", json={"value": 0}).status_code == 409
+    assert cl.post(f"/api/tests/{t['id']}/traction", json={"reached": True}).status_code == 200

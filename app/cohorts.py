@@ -14,7 +14,9 @@ import random
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
-from . import config
+import numpy as np
+
+from . import config, store
 from .adapters import apify, wordpress
 from .models import Listing, Niche
 from .niches import NicheModel
@@ -117,8 +119,19 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
     by_id = {n.id: n for n in niches}
     if platform == "wordpress":
         raw = await wordpress.full_directory(progress)
+        crawl = dict(wordpress.CRAWL_STATS)
     else:
         raw = await apify.full_store(progress)
+        crawl = dict(apify.CRAWL_STATS)
+    unknown = sum(1 for l in raw if l.demand != l.demand)
+    raw = [l for l in raw if l.demand == l.demand]     # unknown demand is not a failure: drop it
+    if unknown:
+        progress(f"Dropped {unknown:,} listings whose usage numbers are missing from the API")
+    rb = config.REGIME_BREAKS.get(platform)
+    rb_cats = rb["categories"] if rb else set()
+    if store.save_frame_snapshot(platform, [(l.id, l.demand, int(bool(set(l.extra.get("categories") or []) & rb_cats)))
+                                            for l in raw]):
+        progress("Saved this month's full-catalogue snapshot (used to measure post-change newcomer odds)")
 
     known = {l.id: n.id for n in niches for l in n.listings}
     pool: dict[str, Listing] = {}
@@ -134,6 +147,20 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
             members[nid][l.id] = l
             kept += 1
     progress(f"Assigned {kept:,} long-tail listings to niches (rest didn't match any niche closely)")
+
+    # Platform-owner activity per niche (Wen & Zhu 2019; Zhu & Liu 2018), from FULL membership
+    owners = config.PLATFORM_OWNERS.get(platform, set())
+
+    def _is_owner(l: Listing) -> bool:
+        return ((l.author or "").strip().lower() in owners
+                or (platform == "apify" and l.extra.get("username") in owners))
+
+    owner_ls = {nid: [l for l in mem.values() if _is_owner(l)] for nid, mem in members.items()}
+    if platform == "apify":
+        ometa = await apify.actor_details([l.id for ls in owner_ls.values() for l in ls], progress)
+        for ls in owner_ls.values():
+            for l in ls:
+                l.added = _parse_iso((ometa.get(l.id) or (None, None))[0]) or l.added
 
     sampled_from: dict[int, int] = {}
     weight: dict[str, float] = {}   # inverse sampling probability, so forced top-10 can't inflate odds
@@ -194,16 +221,21 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
             "old_entrants": len(old_ent[nid]), "old_successes": Oo, "old_expected": Eo,
             "population": len(mem), "sampled_from": sampled_from.get(nid),
             "backed_excluded": excluded[nid],
+            "owner_listings": len(owner_ls[nid]),
+            "owner_recent": [{"title": l.title, "url": l.url,
+                              "added": l.added.date().isoformat() if l.added else None}
+                             for l in owner_ls[nid]
+                             if (_age_days(l) is not None and _age_days(l) <= config.OWNER_RECENT_DAYS)][:5],
             "_recent": per,   # (age-expected p, outcome) per recent entrant, for the backtest
         }
 
     plat = {"p_ref": p_ref, "bucket_rates": {f"{a}-{b}d": r for (a, b), r in r_rates.items()},
             "entrants": n_rec, "successes": n_rec_s, "old_entrants": n_old, "old_successes": n_old_s,
             "backed_excluded": sum(excluded.values()),
-            "winner_demands": winners_all}
+            "winner_demands": winners_all, "crawl": crawl, "unknown_demand_dropped": unknown}
     bt = backtest(niches)
     plat["backtest"] = bt
-    k = bt["best_k"] if bt.get("status") == "ok" and bt["brier_skill"] > 0 else config.NO_SKILL_PRIOR
+    k = bt["best_k"] if bt.get("status") == "ok" and bt.get("skill") else config.NO_SKILL_PRIOR
     plat["k"] = k
     for n in niches:
         c = n.metrics["cohort"]
@@ -216,56 +248,105 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
 
 
 # ----------------------------------------------------------------------------
-# Temporal holdout backtest + empirical-Bayes choice of the shrinkage strength
+# Temporal holdout backtest, out-of-sample choice of the shrinkage strength, and a
+# niche-level bootstrap CI (Bailey & López de Prado: picking the best of N configs
+# inflates skill, so report OOS skill, its uncertainty, and how many configs were tried).
 # ----------------------------------------------------------------------------
-def backtest(niches: list[Niche], min_old_expected: float = 1.0) -> dict:
+BT_REPEATS = 10
+
+
+def _wauc(codes: np.ndarray, U: int, y: np.ndarray, w: np.ndarray) -> Optional[float]:
+    """Weighted Mann-Whitney AUC; `codes` = rank codes of the predictions (ties share a code)."""
+    P = np.bincount(codes, w * y, U)
+    N = np.bincount(codes, w * (1 - y), U)
+    tp, tn = P.sum(), N.sum()
+    if tp <= 0 or tn <= 0:
+        return None
+    below = np.cumsum(N) - N
+    return float((P * (below + 0.5 * N)).sum() / (tp * tn))
+
+
+def backtest(niches: list[Niche], min_old_expected: float = 1.0, seed: int = 0) -> dict:
     """Does a niche's OLD cohort (added 2-4 years ago) predict which RECENT entrants
     succeed, beyond an age-only baseline?  Prediction for each recent entrant =
     age-expected rate x the niche's old O/E multiplier (shrunk with strength k).
-    k is chosen on this holdout; if no k beats the baseline, niche odds are not trusted."""
-    rows = []   # (baseline p, outcome, old O, old E)
+
+    Honest version: k is picked on half the niches and scored on the other half (2-fold,
+    swapped, repeated over random splits), so the reported skill is out-of-sample. A
+    bootstrap over niches gives a CI. Niche odds are trusted only if the CI's lower
+    bound is above zero."""
+    base, ys, Os, Es, gs = [], [], [], [], []
     used = 0
     for n in niches:
         c = n.metrics.get("cohort") or {}
         per = c.get("_recent") or []
         if c.get("old_expected", 0) < min_old_expected or not per:
             continue
+        for p, y in per:
+            base.append(p); ys.append(y); Os.append(c["old_successes"]); Es.append(c["old_expected"]); gs.append(used)
         used += 1
-        rows += [(p, y, c["old_successes"], c["old_expected"]) for p, y in per]
-    ys = [r[1] for r in rows]
-    if len(rows) < 30 or sum(ys) < 5:
-        return {"status": "insufficient", "entrants": len(rows), "successes": sum(ys), "niches": used}
-    b_base = sum((p - y) ** 2 for p, y, _, _ in rows) / len(rows)
-    grid = []
-    for k in config.PRIOR_GRID:
-        ps = [min(0.99, p * ratio(o, e, k)) for p, _, o, e in rows]
-        b = sum((q - y) ** 2 for q, y in zip(ps, ys)) / len(rows)
-        grid.append((k, 1 - b / b_base, ps))
-    k, bss, ps = max(grid, key=lambda g: g[1])
-    auc_model, auc_base = _auc(ps, ys), _auc([r[0] for r in rows], ys)
-    return {"status": "ok", "entrants": len(rows), "successes": int(sum(ys)), "niches": used,
-            "best_k": k, "brier_skill": bss, "auc": auc_model, "auc_age_only": auc_base,
-            "grid": [(g[0], round(g[1], 4)) for g in grid],
-            "verdict": (f"niche history adds signal (Brier skill {bss:+.3f}); niche odds are used, shrunk with k={k}"
-                        if bss > 0 else
-                        "niche history did NOT beat the age-only baseline; odds are shrunk hard toward the platform rate")}
+    if len(ys) < 30 or sum(ys) < 5 or used < 4:
+        return {"status": "insufficient", "entrants": len(ys), "successes": int(sum(ys)), "niches": used}
+    p0, y, O, E, G = (np.array(a, dtype=float) for a in (base, ys, Os, Es, gs))
+    G = G.astype(int)
+    grid_k = np.array(config.PRIOR_GRID, dtype=float)
+    pred = np.minimum(0.99, p0[None, :] * (O[None, :] + grid_k[:, None]) / (E[None, :] + grid_k[:, None]))
+    se = (pred - y[None, :]) ** 2
+    b_base = float(((p0 - y) ** 2).mean())
+    in_sample = 1 - se.mean(axis=1) / b_base
+    best_full = int(np.argmax(in_sample))
+
+    # out-of-sample predictions: repeated 2-fold over niches
+    rng = np.random.default_rng(seed)
+    oos = np.zeros_like(y)
+    for _ in range(BT_REPEATS):
+        perm = rng.permutation(used)
+        half = np.zeros(used, dtype=bool)
+        half[perm[: used // 2]] = True
+        in_a = half[G]
+        for train, test in ((in_a, ~in_a), (~in_a, in_a)):
+            kk = int(np.argmin(se[:, train].mean(axis=1)))
+            oos[test] += pred[kk, test]
+    oos /= BT_REPEATS
+
+    se_oos, se_base = (oos - y) ** 2, (p0 - y) ** 2
+    skill = 1 - se_oos.mean() / b_base
+    codes_m = np.unique(oos, return_inverse=True)[1]; Um = codes_m.max() + 1
+    codes_b = np.unique(p0, return_inverse=True)[1]; Ub = codes_b.max() + 1
+    ones = np.ones_like(y)
+    auc_m, auc_b = _wauc(codes_m, Um, y, ones), _wauc(codes_b, Ub, y, ones)
+
+    # niche-level (cluster) bootstrap
+    sk, lift = [], []
+    for _ in range(config.BACKTEST_BOOTSTRAP):
+        w = np.bincount(rng.integers(0, used, used), minlength=used)[G].astype(float)
+        bb = (w * se_base).sum()
+        if bb <= 0:
+            continue
+        sk.append(1 - (w * se_oos).sum() / bb)
+        am, ab = _wauc(codes_m, Um, y, w), _wauc(codes_b, Ub, y, w)
+        if am is not None and ab is not None:
+            lift.append(am - ab)
+    lo_q, hi_q = config.BACKTEST_CI
+    ci = [float(np.percentile(sk, lo_q)), float(np.percentile(sk, hi_q))]
+    lift_ci = [float(np.percentile(lift, lo_q)), float(np.percentile(lift, hi_q))] if lift else None
+    has_skill = ci[0] > 0
+    k = float(grid_k[best_full])
+    return {"status": "ok", "entrants": len(ys), "successes": int(y.sum()), "niches": used,
+            "best_k": k, "brier_skill": float(skill), "skill_ci": ci, "ci_level": hi_q - lo_q,
+            "brier_skill_in_sample": float(in_sample[best_full]),
+            "auc": auc_m, "auc_age_only": auc_b, "auc_lift_ci": lift_ci,
+            "configs_tried": len(grid_k), "skill": has_skill,
+            "grid": [(float(g), round(float(s), 4)) for g, s in zip(grid_k, in_sample)],
+            "verdict": (f"niche history adds out-of-sample signal (Brier skill {skill:+.3f}, "
+                        f"{hi_q - lo_q}% CI {ci[0]:+.3f}…{ci[1]:+.3f}); niche odds are used, shrunk with k={k:g}"
+                        if has_skill else
+                        f"no measurable niche skill (out-of-sample Brier skill {skill:+.3f}, "
+                        f"{hi_q - lo_q}% CI {ci[0]:+.3f}…{ci[1]:+.3f}); odds stay close to the platform base rate")}
 
 
 def _auc(ps: list[float], ys: list[int]) -> Optional[float]:
     """Mann-Whitney AUC with average ranks for ties."""
-    npos = sum(ys)
-    nneg = len(ys) - npos
-    if not npos or not nneg:
-        return None
-    order = sorted(range(len(ps)), key=lambda i: ps[i])
-    ranks = [0.0] * len(ps)
-    i = 0
-    while i < len(order):
-        j = i
-        while j + 1 < len(order) and ps[order[j + 1]] == ps[order[i]]:
-            j += 1
-        for t in range(i, j + 1):
-            ranks[order[t]] = (i + j) / 2 + 1
-        i = j + 1
-    rpos = sum(r for r, y in zip(ranks, ys) if y)
-    return (rpos - npos * (npos + 1) / 2) / (npos * nneg)
+    p = np.asarray(ps, dtype=float)
+    codes = np.unique(p, return_inverse=True)[1]
+    return _wauc(codes, int(codes.max()) + 1 if len(codes) else 0, np.asarray(ys, dtype=float), np.ones_like(p))

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import store
+from . import calibration, store
 from .pipeline import run
 from .router import SUPPORTED, UnsupportedURL
 
@@ -91,7 +91,84 @@ async def outcome(o: OutcomeReq):
 @app.get("/api/meta")
 async def meta():
     return {"supported": SUPPORTED, "outcomes": store.outcome_summary(),
+            "tests": calibration.summary()["counts"],
             "llm_enabled": bool(os.environ.get("GEMINI_API_KEY"))}
+
+
+# ----------------------------------------------------------------------------
+# Scientific test loop (pre-registered hypothesis cards)
+# ----------------------------------------------------------------------------
+class TestReq(BaseModel):
+    run_id: str
+    niche_label: str
+    theory: str
+    hypothesis: str
+    metric: str
+    threshold: float
+    deadline: str
+
+
+class ResultReq(BaseModel):
+    value: float
+    notes: Optional[str] = None
+
+
+class TractionReq(BaseModel):
+    reached: bool
+
+
+def _niche_from_run(run_id: str, label: str) -> tuple[dict, dict]:
+    run = store.get_run(run_id)
+    if not run:
+        raise HTTPException(404, "unknown run")
+    for n in run.get("ranked", []):
+        if n["label"] == label:
+            return run, n
+    raise HTTPException(404, "niche not in this run's ranking")
+
+
+@app.get("/api/tests")
+async def tests(platform: Optional[str] = None):
+    return calibration.summary(platform)
+
+
+@app.get("/api/tests/draft")
+async def test_draft(run_id: str, label: str):
+    run, n = _niche_from_run(run_id, label)
+    return {**calibration.default_card(run["platform"], n), "p_engine": n["ev"]["odds_p50"],
+            "platform": run["platform"], "niche_label": label}
+
+
+@app.post("/api/tests")
+async def create_test(t: TestReq):
+    run, n = _niche_from_run(t.run_id, t.niche_label)
+    if not t.theory.strip() or not t.hypothesis.strip() or not t.metric.strip():
+        raise HTTPException(400, "theory, hypothesis and metric are all required")
+    tid = store.create_test({**t.model_dump(), "platform": run["platform"],
+                             "p_engine": n["ev"]["odds_p50"], "niche_keywords": n.get("keywords") or []})
+    return store.get_test(tid)
+
+
+@app.post("/api/tests/{tid}/result")
+async def test_result(tid: int, r: ResultReq):
+    try:
+        store.close_test(tid, r.value, r.notes)
+    except KeyError:
+        raise HTTPException(404, "unknown test")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return next(t for t in calibration.summary()["tests"] if t["id"] == tid)
+
+
+@app.post("/api/tests/{tid}/traction")
+async def test_traction(tid: int, r: TractionReq):
+    try:
+        store.set_traction(tid, r.reached)
+    except KeyError:
+        raise HTTPException(404, "unknown test")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return calibration.summary()
 
 
 @app.get("/")

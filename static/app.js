@@ -19,6 +19,7 @@
     c.addEventListener("click", () => { $("#url-input").value = c.dataset.url; $("#focus-input").value = ""; form.requestSubmit(); }));
   $("#method-btn").onclick = () => $("#method-dialog").showModal();
   $("#history-btn").onclick = openHistory;
+  $("#tests-btn").onclick = openTests;
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -75,7 +76,7 @@
       const lo = Math.max(1, Math.min(...top.map((n) => n.ev.mrr_p10)));
       const hi = Math.max(...top.map((n) => n.ev.mrr_p90));
       $("#cards").innerHTML = top.map((n) => card(n, res, lo, hi)).join("");
-      $("#cards").querySelectorAll("[data-outcome]").forEach((b) => b.addEventListener("click", logOutcome));
+      $("#cards").querySelectorAll("[data-start-test]").forEach((b) => b.addEventListener("click", startTest));
     }
 
     $("#ranked-count").textContent = res.ranked.length;
@@ -115,13 +116,31 @@
   function diagnostics(res) {
     if (!res.base_rates) return "";
     const br = res.base_rates, bt = res.backtest || {}, sb = res.size_bias || {};
+    const f3 = (x) => (x == null ? "—" : (x >= 0 ? "+" : "") + x.toFixed(3));
+    const ci = (c) => (c ? `${f3(c[0])}…${f3(c[1])}` : "—");
     const btTxt = bt.status === "ok"
-      ? `<b class="${bt.brier_skill > 0 ? "up" : "down"}">${bt.brier_skill > 0 ? "beats" : "does not beat"}</b> an age-only baseline (Brier skill ${bt.brier_skill.toFixed(3)}, AUC ${bt.auc != null ? bt.auc.toFixed(2) : "—"} vs ${bt.auc_age_only != null ? bt.auc_age_only.toFixed(2) : "—"} age-only, ${bt.entrants.toLocaleString()} entrants)`
+      ? `<b class="${bt.skill ? "up" : "down"}">${bt.skill ? "niche history has measurable skill" : "no measurable niche skill"}</b>: out-of-sample Brier skill ${f3(bt.brier_skill)} (${bt.ci_level || 90}% CI ${ci(bt.skill_ci)}), ${bt.configs_tried ?? "?"} settings tried
+         <br><span class="muted small">AUC ${bt.auc != null ? bt.auc.toFixed(2) : "—"} vs ${bt.auc_age_only != null ? bt.auc_age_only.toFixed(2) : "—"} age-only (lift CI ${ci(bt.auc_lift_ci)}) · ${bt.entrants.toLocaleString()} entrants in ${bt.niches} niches · ${bt.skill ? "odds use niche history" : "odds stay near the platform base rate"}</span>`
       : `not enough history (${esc(bt.status || "n/a")})`;
+    const cr = br.crawl || {};
+    const covTxt = cr.crawled
+      ? `<b>${pct(cr.coverage)}</b> of listings read (${cr.crawled.toLocaleString()}${cr.reported_total ? ` of ${cr.reported_total.toLocaleString()} reported` : ""})
+         <br><span class="muted small">${cr.demand_imputed ? `${cr.demand_imputed.toLocaleString()} usage counts filled from 7/90-day figures · ` : ""}${(br.unknown_demand_dropped || 0).toLocaleString()} with unknown usage dropped</span>`
+      : `not measured`;
+    const rg = res.regime;
+    const rgTxt = rg ? `${esc(rg.note_rule || "")}<br><span class="muted small">${rg.status === "tracking"
+        ? `tracking since ${esc(rg.baseline_date)} (${rg.days_tracked}d, ${rg.snapshots} snapshot${rg.snapshots === 1 ? "" : "s"})${rg.crowded ? ` · new entrants: crowded ${rg.crowded.reached_traction}/${rg.crowded.entrants}, other ${rg.other.reached_traction}/${rg.other.entrants}` : ""}${rg.note ? ` · ${esc(rg.note)}` : ""}`
+        : esc(rg.status)}</span>` : "";
+    const ts = res.tests, tc = ts && ts.calibration;
+    const tsTxt = ts ? `${ts.counts.open} open · ${ts.counts.pass} passed · ${ts.counts.kill} killed${ts.pace_per_month != null ? ` · ${ts.pace_per_month}/month` : ""}
+       <br><span class="muted small">${tc.active ? `personal calibration active: ×${tc.multiplier} (${tc.observed} of ${tc.predicted} predicted reached traction)` : `personal calibration unlocks after ${tc.needed} passed tests with a traction follow-up (${tc.followups}/${tc.needed})`}</span>` : "";
     return `<div class="diag">
-      <div><span class="k">Platform base rate</span>${br.successes ?? 0} of ${(br.entrants ?? 0).toLocaleString()} entrants from the last 2 years reached traction; <b>${odds(br.p_ref)}</b> of those aged 1–2 years did</div>
-      <div><span class="k">Backtest</span>niche track record from 2–4 years ago, predicting today's entrants, ${btTxt}</div>
+      <div><span class="k">Platform base rate</span>${br.successes ?? 0} of ${(br.entrants ?? 0).toLocaleString()} newcomers from the last 2 years reached traction; <b>${odds(br.p_ref)}</b> of those aged 1–2 years did</div>
+      <div><span class="k">Backtest (niche history → today)</span>${btTxt}</div>
       <div><span class="k">Size bias</span>corr(log demand, ranking) = <b>${sb.corr_log_demand != null ? sb.corr_log_demand.toFixed(2) : "—"}</b> ${sb.corr_odds != null ? `<br><span class="muted small">from odds ${sb.corr_odds.toFixed(2)} (should be ≈0) · from payoff ${sb.corr_payoff.toFixed(2)} (bigger niches pay more)</span>` : ""}</div>
+      <div><span class="k">Data coverage</span>${covTxt}</div>
+      ${rg ? `<div><span class="k">Rule change</span>${rgTxt}</div>` : ""}
+      ${ts ? `<div><span class="k">My tests</span>${tsTxt}</div>` : ""}
     </div>`;
   }
 
@@ -190,25 +209,81 @@
           <div class="test"><p>${esc(pb.test || "")}</p><p class="kill">${esc(pb.kill || "")}</p></div>
           <details><summary class="muted small" style="cursor:pointer;margin-top:10px">If it passes: next 30 days</summary>
             <ol class="next">${(pb.if_pass_next_30d || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>
-          <div class="outcome"><span class="muted small">Log result →</span>
-            <button class="btn-ghost pass" data-outcome="pass" data-label="${esc(n.label)}" data-rank="${e.rank}" data-p50="${e.mrr_p50}">Passed</button>
-            <button class="btn-ghost killb" data-outcome="kill" data-label="${esc(n.label)}" data-rank="${e.rank}" data-p50="${e.mrr_p50}">Killed</button>
+          ${n.my_tests ? `<div class="mytest"><span class="k">Your tests here</span> odds ${odds(n.my_tests.prior)} → <b>${odds(n.my_tests.posterior)}</b>
+            <span class="muted small">${n.my_tests.steps.map((s) => s.result === "pass" ? "passed" : "killed").join(", ") || "test open"}</span></div>` : ""}
+          <div class="outcome">
+            <button class="btn-ghost pass" data-start-test data-label="${esc(n.label)}">Start 14-day test</button>
+            <span class="muted small">The card locks when you start, so the result can't be argued with later.</span>
           </div>
         </div>
       </div>
     </article>`;
   }
 
-  async function logOutcome(ev) {
-    const b = ev.currentTarget;
-    const observed = prompt(`Observed value for “${b.dataset.label}” (e.g. installs / users / pre-orders in 14 days):`, "");
-    if (observed === null) return;
-    const notes = prompt("Notes (optional):", "") || null;
-    const r = await fetch("/api/outcomes", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ run_id: current.run_id, niche_label: b.dataset.label, predicted_rank: +b.dataset.rank,
-        predicted_mrr_p50: +b.dataset.p50, verdict: b.dataset.outcome, observed_value: parseFloat(observed) || null, notes }) });
-    const j = await r.json();
-    b.parentElement.innerHTML = `<span class="muted small">Logged ✓ · calibration set: ${Object.entries(j.summary).map(([k, v]) => `${v} ${k}`).join(", ")}</span>`;
+  async function startTest(ev) {
+    const label = ev.currentTarget.dataset.label;
+    const r = await fetch(`/api/tests/draft?run_id=${encodeURIComponent(current.run_id)}&label=${encodeURIComponent(label)}`);
+    if (!r.ok) return fail("Couldn't draft a test: " + (await r.text()));
+    const d = await r.json();
+    const f = $("#test-form");
+    $("#test-niche").textContent = label;
+    $("#test-odds").textContent = odds(d.p_engine);
+    ["theory", "hypothesis", "metric", "threshold", "deadline"].forEach((k) => (f.elements[k].value = d[k]));
+    f.dataset.label = label;
+    $("#test-msg").textContent = "";
+    $("#test-dialog").showModal();
+  }
+
+  $("#test-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.currentTarget, el = f.elements;
+    const body = { run_id: current.run_id, niche_label: f.dataset.label, theory: el.theory.value, hypothesis: el.hypothesis.value,
+      metric: el.metric.value, threshold: parseFloat(el.threshold.value), deadline: el.deadline.value };
+    const r = await fetch("/api/tests", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!r.ok) { $("#test-msg").textContent = (await r.json()).detail || "Couldn't save"; return; }
+    $("#test-dialog").close();
+    openTests();
+  });
+  $("#test-cancel").onclick = () => $("#test-dialog").close();
+
+  async function openTests() {
+    const s = await (await fetch("/api/tests")).json(), c = s.calibration;
+    const head = `<p class="small">${s.counts.open} open · ${s.counts.pass} passed · ${s.counts.kill} killed${s.pace_per_month != null ? ` · ${s.pace_per_month} per month` : ""}.
+      ${c.active ? `Personal calibration is <b>active</b> (×${c.multiplier}).` : `Personal calibration unlocks after <b>${c.needed}</b> passed tests with a traction follow-up (${c.followups} so far). At ~2 tests a month, that's roughly a year.`}</p>
+      <p class="muted small">A pass is assumed to happen ${Math.round(s.likelihoods.pass_if_success * 100)}% of the time when the niche is real and ${Math.round(s.likelihoods.pass_if_fail * 100)}% when it isn't (an assumption, not measured).</p>`;
+    const row = (t) => {
+      const post = t.niche_posterior;
+      const status = t.status === "open" ? `<span class="tag ${t.overdue ? "tag-low" : "tag-assume"}">${t.overdue ? "overdue" : "open"}</span>`
+        : `<span class="tag ${t.status === "pass" ? "tag-high" : "tag-low"}">${t.status === "pass" ? "passed" : "killed"}</span>`;
+      let act = "";
+      if (t.status === "open") act = `<div class="tact"><input type="number" step="any" placeholder="${esc(t.metric)}" data-val="${t.id}" aria-label="Result value">
+          <input type="text" placeholder="notes (optional)" data-notes="${t.id}" aria-label="Notes"><button class="btn-ghost" data-close="${t.id}">Record result</button></div>`;
+      else if (t.status === "pass" && t.traction == null) act = `<div class="tact"><span class="small">Did it reach traction later?</span>
+          <button class="btn-ghost pass" data-trac="${t.id}" data-yes="1">Yes</button><button class="btn-ghost killb" data-trac="${t.id}" data-yes="0">No</button></div>`;
+      else if (t.status === "pass") act = `<div class="small">Traction: <b>${t.traction ? "yes" : "no"}</b></div>`;
+      const piv = t.pivots && t.pivots.length ? `<div class="small">Nearby niches to try next: ${t.pivots.map((p) => `<b>${esc(p.label)}</b> (#${p.rank}, odds ${odds(p.odds)})`).join(" · ")}</div>` : "";
+      return `<li class="trow"><div class="thead"><b>${esc(t.niche_label)}</b> ${status}
+          <span class="tag ${t.intact ? "tag-measured" : "tag-low"}" title="Card hash ${esc(t.card_hash)}">${t.intact ? "locked ✓" : "edited!"}</span></div>
+        <div class="small">${esc(t.hypothesis)}</div>
+        <div class="muted small">pass if ≥ ${t.threshold} ${esc(t.metric)} by ${esc(t.deadline)}${t.result_value != null ? ` · got <b>${t.result_value}</b>` : ""}
+          ${post ? ` · odds ${odds(post.prior)} → <b>${odds(post.posterior)}</b>` : ""}</div>${act}${piv}</li>`;
+    };
+    $("#tests-body").innerHTML = head + (s.tests.length ? `<ul class="tests">${s.tests.map(row).join("")}</ul>`
+      : `<p class="muted">No tests yet. Open a ranked niche and press “Start 14-day test”.</p>`);
+    $("#tests-body").querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", async () => {
+      const id = b.dataset.close, v = $(`[data-val="${id}"]`).value;
+      if (v === "") return;
+      const r = await fetch(`/api/tests/${id}/result`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: parseFloat(v), notes: $(`[data-notes="${id}"]`).value || null }) });
+      if (!r.ok) alert((await r.json()).detail);
+      openTests();
+    }));
+    $("#tests-body").querySelectorAll("[data-trac]").forEach((b) => b.addEventListener("click", async () => {
+      await fetch(`/api/tests/${b.dataset.trac}/traction`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reached: b.dataset.yes === "1" }) });
+      openTests();
+    }));
+    if (!$("#tests-dialog").open) $("#tests-dialog").showModal();
   }
 
   async function openHistory() {

@@ -24,6 +24,14 @@ CREATE TABLE IF NOT EXISTS outcomes (
   predicted_rank INTEGER, predicted_mrr_p50 REAL, verdict TEXT, observed_value REAL, notes TEXT);
 CREATE TABLE IF NOT EXISTS actor_meta (
   id TEXT PRIMARY KEY, created_at TEXT, modified_at TEXT, fetched_ts REAL);
+CREATE TABLE IF NOT EXISTS frame_snapshots (
+  platform TEXT, ts REAL, n INTEGER, data BLOB, PRIMARY KEY (platform, ts));
+CREATE TABLE IF NOT EXISTS tests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, created_ts REAL, run_id TEXT, platform TEXT,
+  niche_label TEXT, niche_keywords TEXT, p_engine REAL, theory TEXT, hypothesis TEXT,
+  metric TEXT, threshold REAL, deadline TEXT, card_hash TEXT,
+  status TEXT DEFAULT 'open', result_value REAL, result_notes TEXT, closed_ts REAL,
+  traction INTEGER, traction_ts REAL);
 """
 
 
@@ -115,3 +123,127 @@ def put_actor_meta(rows: dict[str, tuple[str | None, str | None]]) -> None:
     with conn() as c:
         c.executemany("INSERT OR REPLACE INTO actor_meta VALUES (?,?,?,?)",
                       [(k, v[0], v[1], ts) for k, v in rows.items()])
+
+
+# ----------------------------------------------------------------------------
+# Monthly frame snapshots: measure regime changes instead of assuming them
+# ----------------------------------------------------------------------------
+FRAME_SNAPSHOT_EVERY_DAYS = 28
+
+
+def save_frame_snapshot(platform: str, rows: list[tuple[str, float, int]]) -> bool:
+    """rows = (listing id, demand, crowded 0/1). Stored at most every ~4 weeks, gzipped."""
+    import gzip
+    now = time.time()
+    with conn() as c:
+        last = c.execute("SELECT MAX(ts) FROM frame_snapshots WHERE platform=?", (platform,)).fetchone()[0]
+        if last and now - last < FRAME_SNAPSHOT_EVERY_DAYS * 86400:
+            return False
+        blob = gzip.compress(json.dumps(rows, separators=(",", ":")).encode())
+        c.execute("INSERT INTO frame_snapshots VALUES (?,?,?,?)", (platform, now, len(rows), blob))
+    return True
+
+
+def regime_tracking(platform: str, since_iso: str, traction: float, min_days: int = 180) -> dict:
+    """Actors that first appeared after the first post-change snapshot, and how many of them
+    reached traction since. Crowded vs. non-crowded areas are split, so the post-change
+    newcomer rate can be measured directly once enough time has passed."""
+    import gzip
+    from datetime import datetime
+    since = datetime.fromisoformat(since_iso).timestamp()
+    with conn() as c:
+        snaps = c.execute("SELECT ts, data FROM frame_snapshots WHERE platform=? AND ts>=? ORDER BY ts",
+                          (platform, since)).fetchall()
+    if not snaps:
+        return {"status": "not started", "snapshots": 0}
+    first_ts = snaps[0][0]
+    out = {"status": "tracking", "snapshots": len(snaps), "since": since_iso,
+           "baseline_date": time.strftime("%Y-%m-%d", time.gmtime(first_ts)),
+           "days_tracked": round((time.time() - first_ts) / 86400), "min_days": min_days}
+    if len(snaps) < 2:
+        out["note"] = "baseline saved; new entrants become visible from the next monthly snapshot"
+        return out
+    base_ids = {r[0] for r in json.loads(gzip.decompress(snaps[0][1]))}
+    latest = json.loads(gzip.decompress(snaps[-1][1]))
+    new = [r for r in latest if r[0] not in base_ids]
+    for key, sel in (("crowded", 1), ("other", 0)):
+        grp = [r for r in new if r[2] == sel]
+        out[key] = {"entrants": len(grp), "reached_traction": sum(1 for r in grp if r[1] >= traction)}
+    if out["days_tracked"] < min_days:
+        out["note"] = f"too early to read: entrants need ~{min_days} days to show traction"
+    return out
+
+
+# ----------------------------------------------------------------------------
+# Scientific test loop: pre-registered hypothesis cards
+# ----------------------------------------------------------------------------
+TEST_COLS = ("id", "created_ts", "run_id", "platform", "niche_label", "niche_keywords", "p_engine",
+             "theory", "hypothesis", "metric", "threshold", "deadline", "card_hash", "status",
+             "result_value", "result_notes", "closed_ts", "traction", "traction_ts")
+_LOCKED = ("niche_label", "p_engine", "theory", "hypothesis", "metric", "threshold", "deadline")
+
+
+def card_hash(t: dict) -> str:
+    import hashlib
+    d = {k: t.get(k) for k in _LOCKED + ("created_ts",)}
+    for k in ("p_engine", "threshold", "created_ts"):     # SQLite REAL round-trip: 3 -> 3.0
+        d[k] = float(d[k]) if d[k] is not None else None
+    payload = json.dumps(d, sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+def create_test(t: dict) -> int:
+    t = dict(t, created_ts=time.time())
+    t["card_hash"] = card_hash(t)
+    with conn() as c:
+        cur = c.execute(
+            "INSERT INTO tests (created_ts, run_id, platform, niche_label, niche_keywords, p_engine, theory, "
+            "hypothesis, metric, threshold, deadline, card_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (t["created_ts"], t.get("run_id"), t["platform"], t["niche_label"],
+             json.dumps(t.get("niche_keywords") or []), t["p_engine"], t["theory"], t["hypothesis"],
+             t["metric"], t["threshold"], t["deadline"], t["card_hash"]))
+        return cur.lastrowid
+
+
+def _row(r) -> dict:
+    d = dict(zip(TEST_COLS, r))
+    d["niche_keywords"] = json.loads(d["niche_keywords"] or "[]")
+    d["intact"] = card_hash(d) == d["card_hash"]     # pre-registration untouched?
+    return d
+
+
+def list_tests(platform: str | None = None) -> list[dict]:
+    q = f"SELECT {','.join(TEST_COLS)} FROM tests" + (" WHERE platform=?" if platform else "") + " ORDER BY created_ts DESC"
+    with conn() as c:
+        return [_row(r) for r in c.execute(q, (platform,) if platform else ())]
+
+
+def get_test(tid: int) -> dict | None:
+    with conn() as c:
+        r = c.execute(f"SELECT {','.join(TEST_COLS)} FROM tests WHERE id=?", (tid,)).fetchone()
+    return _row(r) if r else None
+
+
+def close_test(tid: int, value: float, notes: str | None) -> dict:
+    """Verdict comes from the PRE-REGISTERED threshold, not from the operator."""
+    t = get_test(tid)
+    if not t:
+        raise KeyError("unknown test")
+    if t["status"] != "open":
+        raise ValueError("test already closed; results can't be rewritten")
+    status = "pass" if value >= t["threshold"] else "kill"
+    with conn() as c:
+        c.execute("UPDATE tests SET status=?, result_value=?, result_notes=?, closed_ts=? WHERE id=?",
+                  (status, value, notes, time.time(), tid))
+    return get_test(tid)
+
+
+def set_traction(tid: int, reached: bool) -> dict:
+    t = get_test(tid)
+    if not t:
+        raise KeyError("unknown test")
+    if t["status"] == "open":
+        raise ValueError("close the 14-day test first")
+    with conn() as c:
+        c.execute("UPDATE tests SET traction=?, traction_ts=? WHERE id=?", (int(reached), time.time(), tid))
+    return get_test(tid)

@@ -67,18 +67,22 @@ URL → adapter → TF-IDF + k-means niches → measure → stage-1 gates
 
 ## Known limitations (be honest about these)
 
-- **The backtest is weak, and it's reported per run.**
-  - wordpress.org: Brier skill +0.003, AUC 0.76 vs 0.74 for age only, on ~3.3k newcomer entrants. Niche history adds a little signal, so odds are used with k≈4.
-  - Apify: Brier skill −0.001 (no skill; the store is young and the old cohort is only ~300 entrants). Odds are shrunk to ~uniform (k=64), and the Apify ranking is driven by measured payoff and displaceable demand, not by odds.
+- **The backtest is weak, and it's reported per run (v3: out-of-sample, with a 90% niche-bootstrap CI).**
+  - wordpress.org: out-of-sample Brier skill −0.001 (90% CI −0.006…+0.002) on ~5.7k newcomers. AUC is 0.80 vs 0.78 for age only (lift CI just above 0). Niche history ranks entrants slightly better but doesn't improve calibrated odds, so odds are not shrunk with a tuned k. (v2's +0.003 was in-sample.)
+  - Apify: Brier skill −0.007 (CI −0.014…−0.001) on only 289 old entrants in 5 niches. There's no skill, so odds are shrunk hard to the platform rate.
+- **Apify base rate (2.6%) is for the areas you can enter.** Crowded categories hidden by the 19 Nov 2026 Store search change are removed before odds are measured. Including them gave 8.0% in v2, because historically those were the easy wins.
 - **Slight leak in the backtest:** the old cohort's success is judged on *current* installs, not on installs at the time. This is level-adjusted, so only discrimination between niches is tested.
-- **Absolute dollar figures are low and uncalibrated.** They're the expected value for an *average newcomer*, including hobby plugins. A deliberate entrant who runs the validation test should do better. Log your outcomes so the calibration can tell you by how much.
+- **Absolute dollar figures are low and uncalibrated.** They're the expected value for an *average newcomer*, including hobby plugins. A deliberate entrant who runs the validation test should do better. The test loop measures by how much.
 - **Monetization parameters are assumptions** (conversion, ARPU, revenue per user). They're shared across niches, so they barely change the ranking.
-- **Apify:** the store's search endpoint is hard-capped at 100 popularity-sorted results. Using it inflated the entrant success rate about 2× (15.6% vs 8.0%), so the full store is crawled instead. `createdAt` is sampled (inverse-probability weighted). The first run takes ~7 min; later runs use the cache. Apify has no public review text.
+- **Apify:** search is capped at 100 results (and since Nov 2026, `sortBy` is ignored and `stats` fields may be missing), so the full store is crawled and coverage is reported. Missing 30-day users are filled from the 7- and 90-day figures. Listings with no usage data are dropped, not counted as zero. `createdAt` is sampled (inverse-probability weighted). Apify has no public review text.
+- **Platform-owner hazard** uses a fixed durability cut (0.5–1.0, an assumption) when the owner shipped in the niche in the last 2 years or has it on its public roadmap.
 - **The "established author" test** uses current demand to judge establishment at launch time, which is approximate.
 - Clustering is TF-IDF. Loose clusters are flagged and their confidence downgraded.
 
-## Calibration loop
+## Test loop (v3)
 
-1. Run the same scopes weekly. Snapshots turn into measured growth (`snapshot_growth`).
-2. Log the 14-day test results from the UI (**Passed / Killed**). They're stored in `outcomes`.
-3. Once there are ~20 outcomes, compare predicted odds with observed pass rates and refit the monetization ranges.
+1. On a ranked niche, press **Start 14-day test**. You get a pre-filled card with a theory, a hypothesis, one metric, a pass mark, and a deadline. Edit it, then lock it. The card is hashed, so any later edit shows up as "edited!".
+2. On the deadline, enter the number in **My tests**. The verdict comes from the locked pass mark.
+3. For passes, record later whether the niche reached traction. Killed tests suggest at most 2 adjacent niches from the same run.
+4. Each result updates the niche's odds with Bayes' rule, using `TEST_LIKELIHOOD` (an assumption: P(pass | real) = 0.8, P(pass | not real) = 0.3). After 8 passed and followed-up tests, a shrunk personal multiplier corrects the engine's optimism for *you*. Only passes are ever followed up (kills never show traction), so the multiplier measures P(traction | pass).
+5. Monthly full-catalogue snapshots measure newcomer odds after the Apify rule change directly. The data is readable after ~180 days.

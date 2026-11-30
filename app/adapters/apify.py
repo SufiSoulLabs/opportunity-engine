@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Callable, Optional
 
 import httpx
@@ -35,6 +36,18 @@ def _pricing(item: dict) -> dict:
     return out
 
 
+def _users30(st: dict) -> tuple[float, str]:
+    """30-day users. Since the Oct-2026 Store API change these fields "may be absent":
+    fall back to the 7- or 90-day count, and return NaN (unknown, not zero) if all are missing."""
+    if st.get("totalUsers30Days") is not None:
+        return float(st["totalUsers30Days"]), "measured"
+    if st.get("totalUsers7Days") is not None:
+        return float(st["totalUsers7Days"]) * 30 / 7, "imputed"
+    if st.get("totalUsers90Days") is not None:
+        return float(st["totalUsers90Days"]) / 3, "imputed"
+    return float("nan"), "missing"
+
+
 def _to_listing(it: dict) -> Listing:
     st = it.get("stats") or {}
     cnt = int(st.get("actorReviewCount") or 0)
@@ -42,19 +55,22 @@ def _to_listing(it: dict) -> Listing:
     title = it.get("title") or it.get("name") or ""
     desc = it.get("description") or ""
     cats = [c for c in (it.get("categories") or []) if c != "RUN"]
+    demand, demand_src = _users30(st)
     return Listing(
         platform="apify",
         id=it.get("id") or f"{it.get('username')}/{it.get('name')}",
         title=title,
-        text=" ".join([title, title, it.get("name", "").replace("-", " "), desc[:200]]),
+        text=" ".join([title, title, (it.get("name") or "").replace("-", " "), desc[:200]]),
         url=it.get("url") or f"https://apify.com/{it.get('username')}/{it.get('name')}",
         author=it.get("userFullName") or it.get("username") or "",
-        demand=float(st.get("totalUsers30Days") or 0),
+        demand=demand,
         rating=rating,
         num_ratings=cnt,
         extra={
+            "demand_source": demand_src,
+            "username": (it.get("username") or "").lower(),
             "users7": int(st.get("totalUsers7Days") or 0),
-            "users30": int(st.get("totalUsers30Days") or 0),
+            "users30": int(demand) if demand == demand else 0,
             "users90": int(st.get("totalUsers90Days") or 0),
             "users_total": int(st.get("totalUsers") or 0),
             "runs_total": int(st.get("totalRuns") or 0),
@@ -68,36 +84,34 @@ def _to_listing(it: dict) -> Listing:
 
 async def ingest(mode: str, value: Optional[str], max_listings: int,
                  progress: Callable[[str], None]) -> list[Listing]:
-    params: dict = {"limit": PAGE, "sortBy": "popularity"}
+    """Top listings in scope by measured 30-day users.
+
+    Since Nov-2026 the Store API ignores `sortBy` (listings come back in "store order") and
+    search returns one page of <=100. So popularity order is computed locally from the cached
+    full store; only free-text search still uses the API.
+    """
     if mode == "search":
-        params["search"] = value
-        params.pop("sortBy")  # relevance for searches
-    elif mode == "category":
-        params["category"] = value
+        async with httpx.AsyncClient(timeout=60, headers=UA) as client:
+            r = await client.get(API, params={"limit": 100, "search": value})
+            r.raise_for_status()
+            items = r.json()["data"].get("items", [])
+        out = [_to_listing(it) for it in items]
+        progress(f"Apify search returns at most 100 actors (API limit); got {len(out)} for “{value}”")
+        out = [l for l in out if l.demand == l.demand]
+        return sorted(out, key=lambda l: -l.demand)[:max_listings]
 
-    async with httpx.AsyncClient(timeout=60, headers=UA) as client:
-        first = (await client.get(API, params={**params, "offset": 0})).json()["data"]
-        total = int(first.get("total") or 0)
-        want = min(max_listings, total)
-        progress(f"Apify Store reports {total:,} actors in scope; ingesting top {want:,}")
-        sem = asyncio.Semaphore(4)
-
-        async def page(off: int):
-            async with sem:
-                r = await client.get(API, params={**params, "offset": off})
-                r.raise_for_status()
-                return r.json()["data"]
-
-        rest = await asyncio.gather(*(page(o) for o in range(PAGE, want, PAGE)))
-
-    seen, out = set(), []
-    for d in [first, *rest]:
-        for it in d.get("items", []):
-            lst = _to_listing(it)
-            if lst.id not in seen:
-                seen.add(lst.id)
-                out.append(lst)
-    return out[:want]
+    full = await full_store(progress)
+    if mode == "category" and value:
+        want_cat = value.upper()
+        hit = [l for l in full if want_cat in (l.extra.get("categories") or [])]
+        if len(hit) < 50:   # category IDs changed in Oct-2026: match old slugs by word stems
+            stems = [t[:4] for t in want_cat.split("_") if len(t) >= 3]
+            hit = [l for l in full if any(all(s in c for s in stems) for c in (l.extra.get("categories") or []))]
+        full = hit
+    full = [l for l in full if l.demand == l.demand]          # drop unknown demand (NaN)
+    full.sort(key=lambda l: -l.demand)
+    progress(f"{len(full):,} actors in scope; taking the top {min(max_listings, len(full)):,} by 30-day users")
+    return full[:max_listings]
 
 
 async def actor_details(ids: list[str], progress: Callable[[str], None]) -> dict[str, tuple]:
@@ -136,31 +150,64 @@ async def actor_details(ids: list[str], progress: Callable[[str], None]) -> dict
     return {**cached, **fetched}
 
 
+CRAWL_STATS: dict = {}            # coverage of the last full-store load (shown in diagnostics)
+_MEMO: dict = {}                  # cache file -> parsed listings (ingest + cohorts share one parse)
+
+
+async def _reported_total(client: httpx.AsyncClient) -> Optional[int]:
+    try:
+        r = await client.get(API, params={"limit": 1})
+        r.raise_for_status()
+        return int(r.json()["data"].get("total") or 0) or None
+    except (httpx.HTTPError, KeyError, ValueError):
+        return None
+
+
+def _set_stats(listings: list[Listing], reported: Optional[int], path: str) -> None:
+    n = len(listings)
+    imputed = sum(1 for l in listings if l.extra.get("demand_source") == "imputed")
+    missing = sum(1 for l in listings if l.extra.get("demand_source") == "missing")
+    CRAWL_STATS.clear()
+    CRAWL_STATS.update({"crawled": n, "reported_total": reported,
+                        "coverage": (n / reported) if reported else None,
+                        "demand_imputed": imputed, "demand_missing": missing,
+                        "file": os.path.basename(path)})
+
+
 async def full_store(progress: Callable[[str], None], ttl_days: float = 7) -> list[Listing]:
     """Every actor in the store (~120k), cached on disk.
 
-    The store's search endpoint is hard-capped at 100 popularity-sorted results, which
-    silently drops failed entrants. The unfiltered listing pages through everything, so it
-    is the unbiased sampling frame for entrant cohorts.
+    The store's search endpoint is hard-capped at 100 results, which silently drops failed
+    entrants. The unfiltered listing pages through everything, so it is the unbiased
+    sampling frame for entrant cohorts. Coverage (crawled / API-reported total) is recorded,
+    because since Nov-2026 the listing comes in "store order" and paging could drift.
     """
     import glob
     import gzip
     import json
-    import os
     import time
 
     data_dir = os.path.join(os.path.dirname(__file__), "..", "..", "data")
     os.makedirs(data_dir, exist_ok=True)
     files = sorted(glob.glob(os.path.join(data_dir, "apify_store_*.json.gz")))
     if files and time.time() - os.path.getmtime(files[-1]) < ttl_days * 86400:
-        with gzip.open(files[-1], "rt") as f:
-            raw = json.load(f)
-        progress(f"Loaded cached full Apify store ({len(raw):,} actors)")
-        return [_to_listing(it) for it in raw]
+        path = files[-1]
+        if path not in _MEMO:
+            with gzip.open(path, "rt") as f:
+                raw = json.load(f)
+            _MEMO.clear()
+            _MEMO[path] = [_to_listing(it) for it in raw]
+        listings = _MEMO[path]
+        async with httpx.AsyncClient(timeout=30, headers=UA) as client:
+            reported = await _reported_total(client)
+        _set_stats(listings, reported, path)
+        progress(f"Loaded cached full Apify store ({len(listings):,} actors"
+                 + (f"; store reports {reported:,} → {len(listings) / reported:.0%} coverage)" if reported else ")"))
+        return listings
 
     keep = ("id", "name", "title", "username", "userFullName", "url", "description", "categories",
             "stats", "notice", "isVerified", "currentPricingInfo")
-    params = {"limit": PAGE, "sortBy": "popularity"}
+    params = {"limit": PAGE}
     async with httpx.AsyncClient(timeout=90, headers=UA) as client:
         async def get(off: int) -> dict:
             for attempt in range(8):
@@ -201,5 +248,9 @@ async def full_store(progress: Callable[[str], None], ttl_days: float = 7) -> li
     path = os.path.join(data_dir, f"apify_store_{time.strftime('%Y%m%d')}.json.gz")
     with gzip.open(path, "wt") as f:
         json.dump(raw, f)
-    progress(f"Crawled {len(raw):,} actors")
-    return [_to_listing(it) for it in raw]
+    listings = [_to_listing(it) for it in raw]
+    _MEMO.clear()
+    _MEMO[path] = listings
+    _set_stats(listings, total or None, path)
+    progress(f"Crawled {len(raw):,} of {total:,} actors ({len(raw) / max(total, 1):.0%} coverage)")
+    return listings

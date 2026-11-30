@@ -209,6 +209,29 @@ def apply_gates(niche: Niche, platform: str) -> list[str]:
     if first_party and m["leader"]["share"] >= config.GATE_FIRST_PARTY_LEADER_SHARE:
         failed.append(f"Led by a first-party/official product ({leader.author}, "
                       f"{m['leader']['share']:.0%} share): its users are rarely displaceable")
+
+    # Regime break (Apify 2026-11-19): crowded areas hide low-usage newcomers from Store search,
+    # so historical newcomer odds overstate today's. Gated for a solo builder with no budget.
+    rb = config.REGIME_BREAKS.get(platform)
+    m["regime"] = None
+    if rb:
+        hits: dict[str, int] = {}
+        for l in niche.listings:
+            for c in set(l.extra.get("categories") or []) & rb["categories"]:
+                hits[c] = hits.get(c, 0) + 1
+        crowded = sum(1 for l in niche.listings if set(l.extra.get("categories") or []) & rb["categories"])
+        share = crowded / len(niche.listings) if niche.listings else 0.0
+        if share >= config.REGIME_MIN_SHARE:
+            top = [c.replace("_", " ").lower() for c, _ in sorted(hits.items(), key=lambda kv: -kv[1])[:2]]
+            m["regime"] = {"share": share, "areas": top, "since": rb["since"]}
+            if rb.get("gate"):
+                failed.append(f"Rules changed {rb['since']}: {share:.0%} of listings are in Apify's crowded areas "
+                              f"({', '.join(top)}), where Store search now hides new low-usage Actors. "
+                              "Past newcomer odds no longer apply")
+
+    # Owner roadmap (curated): the platform has said it is building this
+    roadmap = [t for t in config.OWNER_ROADMAP_TERMS.get(platform, []) if _has_word(hay, t)]
+    m["owner_roadmap_terms"] = roadmap
     niche.gates_failed = failed
 
     flags = []
@@ -237,6 +260,17 @@ def apply_cohort_gates(niche: Niche, platform: str, platform_median_demand: floa
         return
     unit = config.ECONOMICS[platform]["unit"]
     thr = config.TRACTION[platform]
+    recent_owner = c.get("owner_recent") or []
+    roadmap = niche.metrics.get("owner_roadmap_terms") or []
+    niche.metrics["owner_hazard"] = bool(recent_owner or roadmap)
+    if recent_owner:
+        niche.flags.insert(0, f"Platform owner entered recently: {recent_owner[0]['title']}"
+                              + (f" (added {recent_owner[0]['added']})" if recent_owner[0].get("added") else "")
+                              + (f" +{len(recent_owner) - 1} more" if len(recent_owner) > 1 else "")
+                              + ". Owners tend to enter popular niches, and incumbents then lose share. Durability is cut")
+    elif roadmap:
+        niche.flags.insert(0, f"On the platform owner's roadmap ({', '.join(roadmap)}). Expect an official "
+                              "version; durability is cut")
     if (c.get("expected", 0) >= config.CLOSED_NICHE["min_expected"]
             and c.get("obs", c["successes"]) <= config.CLOSED_NICHE["max_successes"]):
         niche.gates_failed.append(f"Closed: {c['successes']}/{c['entrants']} recent entrants reached "

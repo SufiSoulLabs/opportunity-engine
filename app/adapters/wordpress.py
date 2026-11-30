@@ -191,6 +191,9 @@ def days_since(dt: Optional[datetime]) -> Optional[int]:
     return (datetime.now(timezone.utc) - dt).days
 
 
+CRAWL_STATS: dict = {}   # coverage of the last full-directory load (diagnostics)
+
+
 async def full_directory(progress: Callable[[str], None], ttl_days: float = 7) -> list[Listing]:
     """Every plugin in the directory (browse=new pages through all ~80k), cached on disk.
 
@@ -209,7 +212,19 @@ async def full_directory(progress: Callable[[str], None], ttl_days: float = 7) -
     if files and time.time() - os.path.getmtime(files[-1]) < ttl_days * 86400:
         with gzip.open(files[-1], "rt") as f:
             raw = json.load(f)
-        progress(f"Loaded cached full directory ({len(raw):,} plugins)")
+        reported = None
+        try:
+            async with httpx.AsyncClient(timeout=30, headers=UA) as client:
+                probe = (await _get(client, API, {"action": "query_plugins", "request[per_page]": 1,
+                                                  "request[browse]": "new"})).json()
+                reported = int(probe["info"]["results"])
+        except Exception:   # coverage is a diagnostic; never fail the run over it
+            pass
+        CRAWL_STATS.clear()
+        CRAWL_STATS.update({"crawled": len(raw), "reported_total": reported,
+                            "coverage": len(raw) / reported if reported else None})
+        progress(f"Loaded cached full directory ({len(raw):,} plugins"
+                 + (f"; directory reports {reported:,} → {len(raw) / reported:.0%} coverage)" if reported else ")"))
         return [_to_listing(p) for p in raw]
 
     keep = ("slug", "name", "short_description", "tags", "author", "active_installs", "rating",
@@ -245,5 +260,8 @@ async def full_directory(progress: Callable[[str], None], ttl_days: float = 7) -
     path = os.path.join(data_dir, f"wp_directory_{time.strftime('%Y%m%d')}.json.gz")
     with gzip.open(path, "wt") as f:
         json.dump(raw, f)
-    progress(f"Crawled {len(raw):,} plugins")
+    CRAWL_STATS.clear()
+    rep = int(first["info"]["results"])
+    CRAWL_STATS.update({"crawled": len(raw), "reported_total": rep, "coverage": len(raw) / rep if rep else None})
+    progress(f"Crawled {len(raw):,} of {rep:,} plugins")
     return [_to_listing(p) for p in raw]

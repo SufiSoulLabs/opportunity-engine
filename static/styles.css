@@ -198,6 +198,24 @@ table.data tr:hover td { background: var(--paper); }
 .history button { width: 100%; text-align: left; background: none; border: 0; padding: 12px 4px; cursor: pointer; font: 14px var(--sans); display: flex; justify-content: space-between; gap: 12px; color: var(--ink); }
 .history button:hover { background: var(--paper); }
 
+.diag > div:nth-child(3n) { border-right: 0; }
+.diag > div:nth-child(-n+3) { border-bottom: 1px solid var(--rule); }
+.mytest { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); font-size: 13px; }
+.mytest .k { font: 500 11px var(--sans); text-transform: uppercase; letter-spacing: .07em; color: var(--ink-3); margin-right: 6px; }
+.mytest b { font-family: var(--mono); font-weight: 500; }
+.testform { display: flex; flex-direction: column; gap: 12px; }
+.testform > .field, .trow2 > .field { flex-grow: 0; flex-basis: auto; }
+.trow2 > .field.grow { flex: 1 1 260px; }
+.testform textarea { width: 100%; font: 14px/1.45 var(--sans); color: var(--ink); background: var(--paper); border: 1px solid var(--rule); border-radius: 9px; padding: 10px 12px; resize: vertical; outline: none; }
+.testform textarea:focus { border-color: var(--ink-3); background: #fff; }
+.trow2 { display: flex; gap: 10px; flex-wrap: wrap; }
+.error-inline { color: var(--rust); font-size: 13px; margin: 0; min-height: 0; }
+.tests { list-style: none; padding: 0; margin: 12px 0 0; }
+.trow { border-top: 1px solid var(--rule); padding: 12px 2px; display: flex; flex-direction: column; gap: 4px; }
+.thead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.tact { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+.tact input { font: 14px var(--sans); border: 1px solid var(--rule); border-radius: 8px; padding: 7px 10px; background: var(--paper); color: var(--ink); width: 160px; }
+
 @media (max-width: 860px) {
   .metrics { grid-template-columns: repeat(2, 1fr); }
   .metric { border-bottom: 1px solid var(--rule); }

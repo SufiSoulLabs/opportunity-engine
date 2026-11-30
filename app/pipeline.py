@@ -7,7 +7,7 @@ import time
 import uuid
 from typing import Callable, Optional
 
-from . import cohorts, config, ev, metrics, niches as niche_mod, reviews, store
+from . import calibration, cohorts, config, ev, metrics, niches as niche_mod, reviews, store
 from .adapters import apify, wordpress
 from .models import Listing, Niche
 from .router import route
@@ -133,8 +133,13 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
             n.metrics["snapshot_age_days"] = max(prior[l.id][1] for l in n.listings if l.id in prior)
     _apply_loose_flags(ns)
     passed = [n for n in ns if n.passed]
+    n_regime = sum(1 for n in ns if any(g.startswith('Rules changed') for g in n.gates_failed))
     progress(f"Stage-2 gates: {len(passed)} niches survive "
-             f"({sum(1 for n in ns if any(g.startswith('Closed') for g in n.gates_failed))} closed to newcomers)")
+             f"({sum(1 for n in ns if any(g.startswith('Closed') for g in n.gates_failed))} closed to newcomers"
+             + (f", {n_regime} in areas where the platform's rules changed" if n_regime else "") + ")")
+    n_owner = sum(1 for n in passed if n.metrics.get("owner_hazard"))
+    if n_owner:
+        progress(f"Platform owner active or on its roadmap in {n_owner} surviving niche(s): durability cut")
 
     ev.simulate(ns, platform, plat)
     ranked = sorted(passed, key=lambda n: n.ev["rank"])
@@ -142,8 +147,13 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
     bt = plat.get("backtest") or {"status": "no data"}
     bias = ev.size_bias(ns)
     if bt.get("status") == "ok":
-        progress(f"Backtest: Brier skill {bt['brier_skill']:+.3f}, AUC {bt['auc'] or float('nan'):.2f} "
-                 f"(age-only {bt['auc_age_only'] or float('nan'):.2f}) on {bt['entrants']:,} entrants — {bt['verdict']}")
+        progress(f"Backtest ({bt['entrants']:,} entrants, {bt['configs_tried']} configs tried, out-of-sample): "
+                 f"AUC {bt['auc'] or float('nan'):.2f} vs {bt['auc_age_only'] or float('nan'):.2f} age-only — {bt['verdict']}")
+    rb = config.REGIME_BREAKS.get(platform)
+    regime = (store.regime_tracking(platform, rb["since"], config.TRACTION[platform]) | {"note_rule": rb["note"]}
+              if rb else None)
+    tests_summary = calibration.summary(platform)
+    cal = tests_summary["calibration"]
     if bias:
         progress(f"Size bias: corr(log demand, EV) = {bias['corr_log_demand']:.2f}")
 
@@ -168,7 +178,8 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
         return {"id": n.id, "label": n.label, "keywords": n.keywords, "metrics": m,
                 "gates_failed": n.gates_failed, "flags": n.flags, "ev": n.ev,
                 "unmet_needs": n.unmet_needs, "structural_gaps": reviews.structural_gaps(n, platform),
-                "playbook": n.playbook, "competitors": [_listing_json(l) for l in comp[:6]]}
+                "playbook": n.playbook, "competitors": [_listing_json(l) for l in comp[:6]],
+                "my_tests": calibration.niche_posterior(tests_summary["tests"], n.label, platform, cal)}
 
     result = {
         "run_id": run_id, "url": url, "platform": platform, "label": target.label,
@@ -183,6 +194,9 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
         "base_rates": {k: v for k, v in plat.items() if k not in ("winner_demands", "backtest")},
         "backtest": bt,
         "size_bias": bias,
+        "regime": regime,
+        "tests": {"counts": tests_summary["counts"], "calibration": cal,
+                  "pace_per_month": tests_summary["pace_per_month"]},
         "assumptions": {
             "economics": config.ECONOMICS[platform], "gates": config.GATES[platform],
             "quality_definition": config.QUALITY[platform],
@@ -192,6 +206,10 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
             "closed_niche": config.CLOSED_NICHE,
             "displaceable_weight": config.DISPLACEABLE_WEIGHT,
             "platform_risk_penalty": config.PLATFORM_RISK_PENALTY,
+            "owner_hazard_durability": config.OWNER_HAZARD_DURABILITY,
+            "owner_recent_days": config.OWNER_RECENT_DAYS,
+            "test_likelihood": config.TEST_LIKELIHOOD,
+            "backtest_ci": config.BACKTEST_CI,
             "rank_by": f"P{config.RANK_BY_PERCENTILE} expected MRR",
             "simulations": config.SIMULATIONS,
             "snapshot_runs_available": bool(prior),

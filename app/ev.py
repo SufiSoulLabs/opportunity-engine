@@ -9,7 +9,7 @@ Expected MRR =
                      is displaceable here (or what this niche's winners demonstrably reached)
   × momentum^0.5    measured; neutral with wider noise if unmeasured
   × revenue/unit    assumption; shared across niches per draw so it can't fake rank noise
-  × durability      platform-risk penalty
+  × durability      platform-risk penalty × platform-owner-entry hazard (lognormal, 0.5–1.0)
 
 The odds and the payoff are also reported separately ("odds" and "if it works"),
 which is what a capital allocator actually needs.
@@ -74,6 +74,10 @@ def simulate(niches: list[Niche], platform: str, plat: dict, seed: int = 7) -> N
                        _lognormal(rng, (0.7, 1.0, 1.4), (S, N)))
     dem = _lognormal(rng, config.DEMAND_MEASUREMENT_SPREAD[platform], (S, N))
     dur = np.array([config.PLATFORM_RISK_PENALTY[n.metrics["platform_risk"]] for n in survivors])[None, :]
+    hazard = np.array([bool(n.metrics.get("owner_hazard")) for n in survivors])
+    if hazard.any():   # owner entry (Wen & Zhu 2019; Zhu & Liu 2018): assumption, capped at 1
+        hit = np.minimum(1.0, _lognormal(rng, config.OWNER_HAZARD_DURABILITY, (S, N)))
+        dur = dur * np.where(hazard[None, :], hit, 1.0)
 
     if_works_units = PAY * dem * (mom ** config.MOMENTUM_ELASTICITY) * noise_m
     if_works_mrr = if_works_units * rev * dur

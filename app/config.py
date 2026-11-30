@@ -85,9 +85,15 @@ ENTRANT_WINDOW_DAYS = (RECENT_AGE_BUCKETS[0][0], RECENT_AGE_BUCKETS[-1][1])
 # k is picked by the temporal backtest; if niche history shows no skill, use a strong prior.
 PRIOR_GRID = [0.5, 1, 2, 4, 8, 16, 32, 64]
 NO_SKILL_PRIOR = 64
+# Backtest honesty (Bailey & López de Prado): k is chosen on one half of the niches and
+# scored on the other (2-fold, swapped), and skill gets a niche-level bootstrap CI.
+# Niche odds are trusted only if the CI's lower bound is above zero.
+BACKTEST_BOOTSTRAP = 1000
+BACKTEST_CI = (5, 95)
 # Newcomer odds: entrants by the platform owner, or by an author who already had a listing
 # with >= BACKED_DEMAND before launching, are excluded (they launch into an existing user base).
-PLATFORM_OWNERS = {"wordpress": {"wordpress.org"}, "apify": {"apify"}}
+PLATFORM_OWNERS = {"wordpress": {"wordpress.org", "automattic", "woocommerce", "wordpress performance team"},
+                   "apify": {"apify"}}
 BACKED_DEMAND = {"wordpress": 10_000, "apify": 1_000}
 MIN_OWN_WINNERS_FOR_PAYOFF = 3                  # else payoff falls back to platform-wide winners
 # Closed = enough entrants that an average niche would have produced >= 3 successes
@@ -96,6 +102,49 @@ CLOSED_NICHE = {"min_expected": 3.0, "max_successes": 0}
 UNTESTED_MAX_ENTRANTS = 5                       # fewer recent entrants than this = untested
 COHORT_DETAIL_SAMPLE = {"apify": 150}           # actor-detail lookups per niche (createdAt)
 ACTOR_META_TTL_DAYS = 7
+
+# --------------------------------------------------------------------------
+# Platform-owner entry hazard (Wen & Zhu 2019, SMJ; Zhu & Liu 2018, SMJ): owners enter the
+# popular complement niches, and incumbents there lose share. MEASURED part: did the owner
+# launch a listing in this niche within OWNER_RECENT_DAYS? CURATED part: published owner
+# roadmap terms. The durability hit is an ASSUMPTION (P10, P50, P90), capped at 1.
+# --------------------------------------------------------------------------
+OWNER_RECENT_DAYS = 730
+OWNER_ROADMAP_TERMS = {
+    "wordpress": ["mcp", "abilities api", "ai client", "ai provider", "ai experiments"],
+    "apify": ["mcp server", "rag web browser", "website content crawler"],
+}
+OWNER_HAZARD_DURABILITY = (0.5, 0.75, 1.0)
+
+# --------------------------------------------------------------------------
+# Regime breaks: platform rule changes that make HISTORICAL entrant odds overstate today's.
+# Apify, 2026-11-19: in crowded areas, low-usage new Actors are no longer shown in Store
+# search or category pages (blog.apify.com/apify-store-search-update). The categories below
+# map Apify's published list of crowded areas onto Store category IDs.
+# A niche is "crowded" if >= REGIME_MIN_SHARE of its listings carry one of these tags.
+# Operator decision: such niches are GATED (a solo newcomer can't buy distribution there).
+# --------------------------------------------------------------------------
+APIFY_CROWDED_2026 = {
+    # social media
+    "INSTAGRAM", "TIKTOK", "FACEBOOK", "YOUTUBE", "LINKEDIN", "X_TWITTER",
+    # Google
+    "GOOGLE", "GOOGLE_MAPS",
+    # online stores and marketplaces
+    "SHOPIFY", "CLASSIFIEDS_AND_PEER_TO_PEER", "SCRAPE_CLASSIFIEDS_AND_P2P_MARKETPLACE_LISTINGS",
+    "EXTRACT_VEHICLE_LISTINGS_AND_AUTOMOTIVE_DATA", "AUTOMOTIVE",
+    # apps and code
+    "APPLE_APP_STORE", "RESEARCH_APP_STORES_AND_SOFTWARE_MARKETS", "GITHUB",
+    # business data
+    "GET_COMPANY_REGISTRIES_AND_FILINGS", "CHECK_COMPLIANCE_AND_ESG", "YELLOW_PAGES",
+    # news, finance, monitoring
+    "NEWS_ARTICLES", "NEWS_AND_ARTICLES", "COLLECT_NEWS_AND_ARTICLES",
+    "TRACK_FINANCIAL_MARKETS_AND_TRADING_DATA", "MONITOR_AND_ALERT_ON_WEBSITE_CHANGES",
+}
+REGIME_BREAKS = {
+    "apify": {"since": "2026-11-19", "categories": APIFY_CROWDED_2026, "gate": True,
+              "note": "Apify Store search now hides low-usage new Actors in crowded areas"},
+}
+REGIME_MIN_SHARE = 0.5
 
 # --------------------------------------------------------------------------
 # Monetization assumptions, expressed as (P10, P50, P90). Sampled log-normally.
@@ -134,6 +183,18 @@ KILL_SWITCH = {
     "apify": ("Publish an MVP Actor fixing the #1 gap (Apify has no review queue).",
               "Kill if < 20 unique users or < 3 repeat users in 14 days."),
 }
+# Scientific test loop (Camuffo et al. 2020 Mgmt Sci; 2024 SMJ: RCTs, 875 startups).
+# Each test is a pre-registered card: theory -> hypothesis -> metric -> threshold -> deadline,
+# locked when started. Pass/kill is decided by the pre-registered threshold, never by mood.
+KILL_METRIC = {"wordpress": ("pre-orders (or paid waitlist sign-ups) in 14 days", 3),
+               "apify": ("unique users in 14 days", 20)}
+TEST_DAYS = 14
+# Bayes: how informative is a 14-day pass about eventual traction? ASSUMPTIONS until you have
+# >= CALIBRATION_MIN_FOLLOWUPS tests with a 6-12-month traction follow-up; then they're refit
+# from your own record (Beta(1,1) priors).
+TEST_LIKELIHOOD = {"pass_if_success": 0.8, "pass_if_fail": 0.3}
+CALIBRATION_MIN_FOLLOWUPS = 8
+MAX_PIVOTS_SUGGESTED = 2      # RCT finding: 1-2 focused pivots beat 0 or many
 
 # Optional LLM (only used for reading reviews + writing prose, never for scores)
 LLM_MODEL = "gemini-2.5-flash"
