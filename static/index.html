@@ -24,7 +24,7 @@
   <main class="wrap">
     <section class="hero" id="hero">
       <h1>Find the gap in the data,<br /><em>not in the narrative.</em></h1>
-      <p class="lede">Paste a marketplace URL. Every listing is pulled and grouped into niches. Niches that fail a hard gate are dropped, and the rest are ranked by a conservative estimate of month-12 revenue. No LLM produces a score.</p>
+      <p class="lede">Paste a marketplace URL. Every listing is pulled and grouped into niches. Niches that fail a hard gate are dropped, and the rest are ranked by measured odds that a new entrant breaks through × what winners there actually reach. No LLM produces a score.</p>
 
       <form class="search" id="analyze-form" autocomplete="off">
         <div class="field grow">
@@ -83,8 +83,10 @@
       <li><b>Ingest.</b> Pull every listing in scope from the platform's public API: installs or users, ratings, last update, support threads, and 7/30/90-day users.</li>
       <li><b>Cluster.</b> Group listings into niches using TF-IDF and k-means. The niche is what gets ranked, not a single product.</li>
       <li><b>Measure.</b> Total demand, momentum (download trend or recent-user ratio compared with the platform median), the number of quality incumbents, how much demand is displaceable, how concentrated the niche is, and how much demand sits on abandoned listings.</li>
-      <li><b>Gate.</b> Kill any niche that is too small, shrinking, or already saturated by quality incumbents. A strength in one area cannot make up for a failed gate.</li>
-      <li><b>EV.</b> Month-12 MRR = displaceable demand × entrant capture × momentum × ramp × monetization × durability, simulated 4,000 times. Niches are ranked by the <b>P25</b> outcome (a conservative low-end case), and stability is the share of simulations in which a niche lands in the top 3.</li>
+      <li><b>Gate.</b> Kill any niche that is too small, shrinking, or already saturated by quality incumbents. Also kill niches that a solo builder with no capital can't enter (payments, banking, licensing), and niches led by the official product of the brand they integrate with. A strength in one area cannot make up for a failed gate.</li>
+      <li><b>Entrant track record.</b> Every listing added in the last 2 years is assigned to a niche, including the failures with ~0 users (wordpress.org: the full ~80k directory; Apify: long-tail search plus creation dates). Success means ≥1,000 active installs (WordPress) or ≥100 monthly users (Apify). Only <b>newcomers</b> count: entrants from the platform owner or from authors who already had an established listing are excluded. Each niche is scored by observed vs. expected successes for its entrants' ages, so niches aren't flattered by having older entrants. <b>Closed</b>: an average niche would have produced ≥3 successes, but this one produced none. <b>White space</b>: high demand but fewer than 5 recent entrants. It passes, flagged, with lower confidence.</li>
+      <li><b>Backtest.</b> The 2–4-year-old cohort predicts which recent entrants succeed, compared with an age-only baseline. That holdout also picks how hard niche odds are shrunk toward the platform rate. If niche history shows no skill, the odds collapse toward the average and the report says so.</li>
+      <li><b>EV.</b> Expected MRR = odds of traction × the demand recent winners actually reached (capped by what's displaceable) × momentum<sup>0.5</sup> × revenue per user × durability, simulated 4,000 times. Niches are ranked by the <b>P25</b>. Odds and "MRR if it works" are also shown separately.</li>
       <li><b>Explain.</b> Recent negative reviews of the incumbents are grouped into complaint themes. If an LLM is enabled, it reads the review text only and never sets numbers.</li>
       <li><b>Learn.</b> Every run saves a snapshot, so repeat runs can measure real growth. Logged pass/kill outcomes become the data used to refit the assumptions.</li>
     </ol>

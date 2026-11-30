@@ -63,9 +63,44 @@ PLATFORM_RISK_KEYWORDS = {
 PLATFORM_RISK_PENALTY = {"LOW": 1.0, "MEDIUM": 0.8, "HIGH": 0.6}
 
 # --------------------------------------------------------------------------
-# Economic assumptions, expressed as (P10, P50, P90). Sampled log-normally.
-# "shared" params are platform-wide unknowns: drawn once per simulation and
-# applied to every niche, so they widen EV ranges but don't fake rank noise.
+# Builder profile: solo, no capital, software built by an AI developer.
+# Niches matching these are gated (not penalized): they need money, partners,
+# or licenses that this operator doesn't have.
+# --------------------------------------------------------------------------
+BUILDER_BLOCKERS = {
+    "wordpress": ["payment gateway", "gateway", "credit card", "pci", "bank", "banking", "hipaa",
+                  "kyc", "insurance", "lottery", "casino"],
+    "apify": ["kyc", "hipaa", "casino", "lottery"],
+}
+GATE_FIRST_PARTY_LEADER_SHARE = 0.5   # first-party/official leader holding >= this share -> gate
+
+# --------------------------------------------------------------------------
+# Entrant base rates (the core of the EV). MEASURED, per niche.
+# --------------------------------------------------------------------------
+TRACTION = {"wordpress": 1_000, "apify": 100}   # active installs / monthly users
+RECENT_AGE_BUCKETS = [(90, 180), (180, 365), (365, 730)]   # "recent entrant": added 3-24 months ago
+OLD_AGE_BUCKETS = [(730, 1095), (1095, 1460)]               # older cohort used to predict the recent one
+ENTRANT_WINDOW_DAYS = (RECENT_AGE_BUCKETS[0][0], RECENT_AGE_BUCKETS[-1][1])
+# Gamma(k, k) prior on a niche's O/E multiplier, k in units of expected successes.
+# k is picked by the temporal backtest; if niche history shows no skill, use a strong prior.
+PRIOR_GRID = [0.5, 1, 2, 4, 8, 16, 32, 64]
+NO_SKILL_PRIOR = 64
+# Newcomer odds: entrants by the platform owner, or by an author who already had a listing
+# with >= BACKED_DEMAND before launching, are excluded (they launch into an existing user base).
+PLATFORM_OWNERS = {"wordpress": {"wordpress.org"}, "apify": {"apify"}}
+BACKED_DEMAND = {"wordpress": 10_000, "apify": 1_000}
+MIN_OWN_WINNERS_FOR_PAYOFF = 3                  # else payoff falls back to platform-wide winners
+# Closed = enough entrants that an average niche would have produced >= 3 successes
+# (P(0 | Poisson 3) ~ 5%), yet none did.
+CLOSED_NICHE = {"min_expected": 3.0, "max_successes": 0}
+UNTESTED_MAX_ENTRANTS = 5                       # fewer recent entrants than this = untested
+COHORT_DETAIL_SAMPLE = {"apify": 150}           # actor-detail lookups per niche (createdAt)
+ACTOR_META_TTL_DAYS = 7
+
+# --------------------------------------------------------------------------
+# Monetization assumptions, expressed as (P10, P50, P90). Sampled log-normally.
+# These are platform-wide unknowns: drawn once per simulation and applied to
+# every niche, so they widen EV ranges but don't fake rank noise.
 # --------------------------------------------------------------------------
 ECONOMICS = {
     "wordpress": {
@@ -74,26 +109,19 @@ ECONOMICS = {
             "paid_conversion": (0.005, 0.015, 0.04),   # freemium -> paid
             "arpu_year_usd": (30, 70, 150),
         },
-        "niche": {
-            "month12_ramp": (0.08, 0.25, 0.6),        # fraction of capturable reached by month 12
-        },
     },
     "apify": {
         "unit": "monthly users",
         "shared": {
             "net_rev_per_user_month_usd": (0.5, 3.0, 10.0),  # after Apify's 20% cut
         },
-        "niche": {
-            "month12_ramp": (0.1, 0.3, 0.7),
-        },
     },
 }
-# Entrant capture of displaceable demand: base = 1 / (effective competitors + 2)
-ENTRANT_CAPTURE_SPREAD = (0.4, 1.0, 2.0)  # multiplicative P10/P50/P90 around the base
 DEMAND_MEASUREMENT_SPREAD = {"wordpress": (0.95, 1.1, 1.3), "apify": (0.9, 1.0, 1.1)}
 MOMENTUM_NOISE_SPREAD = (0.85, 1.0, 1.15)
+MOMENTUM_ELASTICITY = 0.5     # payoff x momentum^this (winners' demand already reflects the past)
 SIMULATIONS = 4000
-RANK_BY_PERCENTILE = 25       # conservative ranking: P25 of month-12 MRR
+RANK_BY_PERCENTILE = 25       # conservative ranking: P25 of expected MRR
 TOP_K_STABILITY = 3
 
 # --------------------------------------------------------------------------

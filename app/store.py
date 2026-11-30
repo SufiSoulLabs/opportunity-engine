@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS outcomes (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, run_id TEXT, niche_label TEXT,
   predicted_rank INTEGER, predicted_mrr_p50 REAL, verdict TEXT, observed_value REAL, notes TEXT);
+CREATE TABLE IF NOT EXISTS actor_meta (
+  id TEXT PRIMARY KEY, created_at TEXT, modified_at TEXT, fetched_ts REAL);
 """
 
 
@@ -94,3 +96,22 @@ def outcome_summary() -> dict:
     with conn() as c:
         rows = c.execute("SELECT verdict, COUNT(*) FROM outcomes GROUP BY verdict").fetchall()
     return {v: n for v, n in rows}
+
+
+def get_actor_meta(ids: list[str], ttl_days: float) -> dict[str, tuple[str | None, str | None]]:
+    cutoff = time.time() - ttl_days * 86400
+    out: dict[str, tuple[str | None, str | None]] = {}
+    with conn() as c:
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            q = f"SELECT id, created_at, modified_at FROM actor_meta WHERE fetched_ts>=? AND id IN ({','.join('?' * len(chunk))})"
+            for aid, cr, mo in c.execute(q, [cutoff, *chunk]):
+                out[aid] = (cr, mo)
+    return out
+
+
+def put_actor_meta(rows: dict[str, tuple[str | None, str | None]]) -> None:
+    ts = time.time()
+    with conn() as c:
+        c.executemany("INSERT OR REPLACE INTO actor_meta VALUES (?,?,?,?)",
+                      [(k, v[0], v[1], ts) for k, v in rows.items()])

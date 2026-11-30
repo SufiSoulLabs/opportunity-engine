@@ -7,7 +7,7 @@ import time
 import uuid
 from typing import Callable, Optional
 
-from . import config, ev, metrics, niches as niche_mod, reviews, store
+from . import cohorts, config, ev, metrics, niches as niche_mod, reviews, store
 from .adapters import apify, wordpress
 from .models import Listing, Niche
 from .router import route
@@ -37,6 +37,8 @@ def _playbook(n: Niche, platform: str) -> dict:
     themes = (n.unmet_needs or {}).get("themes") or []
     llm = (n.unmet_needs or {}).get("llm_needs") or []
     leader = m["leader"]
+    c = m.get("cohort") or {}
+    winners = c.get("winners") or []
     if llm:
         wedge = f"Solve “{llm[0]['need']}” better than {leader['title']}"
     elif themes:
@@ -45,19 +47,37 @@ def _playbook(n: Niche, platform: str) -> dict:
         wedge = f"Replace abandoned listings holding {m['abandoned_share']:.0%} of demand with a maintained one"
     elif leader["status"] != "quality":
         wedge = f"Out-execute the {leader['status']} leader ({leader['title']}, {leader['share']:.0%} share)"
+    elif winners:
+        wedge = f"Study how {winners[0]['title']} broke in recently and target the adjacent sub-segment"
     else:
         wedge = "Specialize on a sub-segment the generalist leader serves poorly"
-    mom = m["momentum"]
-    thesis = (f"{_fmt(m['demand'])} {unit}, {m['underserved_share']:.0%} displaceable, "
-              f"{m['quality_count']} quality incumbent(s)"
-              + (f", momentum {mom:.2f}× platform median" if mom else ", momentum unmeasured") + ".")
+    e = n.ev
+    odds = (f"{c['successes']}/{c['entrants']} recent entrants broke through"
+            if c.get("entrants") else "no recent entrants — odds from platform average")
+    thesis = (f"{_fmt(m['demand'])} {unit}, {m['underserved_share']:.0%} displaceable. "
+              f"Odds ≈ {e['odds_p50']:.0%} ({odds}); if it works ≈ ${_fmt(e['if_works_mrr_p50'])}/mo.")
+    template = [f"{w['title']} — {_fmt(w['demand'])} {unit}" + (f", added {w['added']}" if w.get("added") else "")
+                for w in winners[:3]]
     test, kill = config.KILL_SWITCH[platform]
     if_pass = [
         "Ship v1 scoped to the wedge only; no feature parity with the leader.",
-        "Instrument activation + retention from day 1; log results via the Outcome form.",
-        "Re-run this analysis in 30 days: confirm momentum held and no quality entrant appeared.",
+        "Copy the distribution moves of the recent winners listed above (naming, keywords, pricing).",
+        "Instrument activation + retention from day 1; log the result with Passed/Killed.",
+        "Re-run in 30 days: confirm momentum held and no new quality entrant appeared.",
     ]
-    return {"wedge": wedge, "thesis": thesis, "test": test, "kill": kill, "if_pass_next_30d": if_pass}
+    return {"wedge": wedge, "thesis": thesis, "template": template, "test": test, "kill": kill,
+            "if_pass_next_30d": if_pass}
+
+
+def _apply_loose_flags(ns: list[Niche]) -> None:
+    multi = sorted(n.cohesion for n in ns if len(n.listings) > 1) or [1.0]
+    cut = multi[len(multi) // 2] * config.LOOSE_COHESION_RATIO
+    downgrade = {"HIGH": "MEDIUM", "MEDIUM": "LOW", "LOW": "LOW"}
+    for n in ns:
+        n.metrics["cohesion"] = n.cohesion
+        if n.cohesion <= cut:
+            n.flags.append("Loose niche (low text cohesion): listings may not compete directly")
+            n.metrics["confidence"] = downgrade[n.metrics["confidence"]]
 
 
 async def run(url: str, focus: Optional[str], max_listings: Optional[int],
@@ -80,7 +100,7 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
 
     progress("Clustering listings into niches (TF-IDF + k-means)")
     scope_words = set(re.findall(r"[a-z0-9]+", (target.value or "").lower())) if target.mode in ("search", "tag") else set()
-    ns = await asyncio.to_thread(niche_mod.build_niches, listings, platform, 0, scope_words)
+    ns, model = await asyncio.to_thread(niche_mod.build_niches, listings, platform, 0, scope_words)
     progress(f"Formed {len(ns)} niches")
 
     if platform == "wordpress":
@@ -88,31 +108,44 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
         trends = await wordpress.download_trends(slugs, progress)
         metrics.assign_wp_momentum(listings, trends)
 
-    # Measured growth from our own snapshots (compounds with every run)
-    prior = store.prior_demand(platform, [l.id for l in listings])
+    # Stage 1: cheap gates on the top-listing view
     for n in ns:
         metrics.measure(n, platform)
         metrics.apply_gates(n, platform)
+    pre = [n for n in ns if n.passed]
+    progress(f"Stage-1 gates: {len(pre)} niches survive, {len(ns) - len(pre)} killed")
+
+    # Stage 2: measured entrant cohorts for survivors (the expensive, decisive step)
+    plat = await cohorts.build(pre, model, platform, progress)
+    prior = store.prior_demand(platform, [l.id for l in listings])
+    median_demand = sorted(n.metrics["demand"] for n in ns)[len(ns) // 2]
+    for n in ns:
+        cohort = n.metrics.get("cohort")
+        metrics.measure(n, platform)          # re-classify with new update dates (Apify)
+        metrics.apply_gates(n, platform)
+        if cohort:
+            n.metrics["cohort"] = cohort
+            metrics.apply_cohort_gates(n, platform, median_demand)
         cur = sum(l.demand for l in n.listings if l.id in prior)
         old = sum(prior[l.id][0] for l in n.listings if l.id in prior)
         if old > 0 and cur / max(n.metrics["demand"], 1) >= 0.5:
             n.metrics["snapshot_growth"] = cur / old - 1
             n.metrics["snapshot_age_days"] = max(prior[l.id][1] for l in n.listings if l.id in prior)
+    _apply_loose_flags(ns)
     passed = [n for n in ns if n.passed]
-    # Loose clusters (cohesion well below the median) are likely catch-alls: flag + downgrade confidence
-    multi = sorted(n.cohesion for n in ns if len(n.listings) > 1) or [1.0]
-    cut = multi[len(multi) // 2] * config.LOOSE_COHESION_RATIO
-    downgrade = {"HIGH": "MEDIUM", "MEDIUM": "LOW", "LOW": "LOW"}
-    for n in ns:
-        n.metrics["cohesion"] = n.cohesion
-        if n.cohesion <= cut:
-            n.flags.append("Loose niche (low text cohesion): listings may not compete directly")
-            n.metrics["confidence"] = downgrade[n.metrics["confidence"]]
-    progress(f"Gates: {len(passed)} niches survive, {len(ns) - len(passed)} killed")
+    progress(f"Stage-2 gates: {len(passed)} niches survive "
+             f"({sum(1 for n in ns if any(g.startswith('Closed') for g in n.gates_failed))} closed to newcomers)")
 
-    ev.simulate(ns, platform)
+    ev.simulate(ns, platform, plat)
     ranked = sorted(passed, key=lambda n: n.ev["rank"])
     top = ranked[:TOP_CARDS]
+    bt = plat.get("backtest") or {"status": "no data"}
+    bias = ev.size_bias(ns)
+    if bt.get("status") == "ok":
+        progress(f"Backtest: Brier skill {bt['brier_skill']:+.3f}, AUC {bt['auc'] or float('nan'):.2f} "
+                 f"(age-only {bt['auc_age_only'] or float('nan'):.2f}) on {bt['entrants']:,} entrants — {bt['verdict']}")
+    if bias:
+        progress(f"Size bias: corr(log demand, EV) = {bias['corr_log_demand']:.2f}")
 
     if platform == "wordpress" and top:
         progress("Reading incumbents' recent reviews for the top niches")
@@ -129,7 +162,10 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
 
     def niche_json(n: Niche) -> dict:
         comp = sorted(n.listings, key=lambda l: -l.demand)
-        return {"id": n.id, "label": n.label, "keywords": n.keywords, "metrics": n.metrics,
+        m = dict(n.metrics)
+        if m.get("cohort"):
+            m["cohort"] = {k: v for k, v in m["cohort"].items() if not k.startswith("_") and k != "winner_demands"}
+        return {"id": n.id, "label": n.label, "keywords": n.keywords, "metrics": m,
                 "gates_failed": n.gates_failed, "flags": n.flags, "ev": n.ev,
                 "unmet_needs": n.unmet_needs, "structural_gaps": reviews.structural_gaps(n, platform),
                 "playbook": n.playbook, "competitors": [_listing_json(l) for l in comp[:6]]}
@@ -144,12 +180,19 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
         "ranked": [niche_json(n) for n in ranked],
         "killed": [niche_json(n) for n in sorted((n for n in ns if not n.passed),
                                                  key=lambda n: -n.metrics["demand"])],
+        "base_rates": {k: v for k, v in plat.items() if k not in ("winner_demands", "backtest")},
+        "backtest": bt,
+        "size_bias": bias,
         "assumptions": {
             "economics": config.ECONOMICS[platform], "gates": config.GATES[platform],
             "quality_definition": config.QUALITY[platform],
+            "traction": f"≥{config.TRACTION[platform]:,} {config.ECONOMICS[platform]['unit']}",
+            "entrant_window_days": config.ENTRANT_WINDOW_DAYS,
+            "prior_strength": plat.get("k"),
+            "closed_niche": config.CLOSED_NICHE,
             "displaceable_weight": config.DISPLACEABLE_WEIGHT,
             "platform_risk_penalty": config.PLATFORM_RISK_PENALTY,
-            "rank_by": f"P{config.RANK_BY_PERCENTILE} month-12 MRR",
+            "rank_by": f"P{config.RANK_BY_PERCENTILE} expected MRR",
             "simulations": config.SIMULATIONS,
             "snapshot_runs_available": bool(prior),
         },

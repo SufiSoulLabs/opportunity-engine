@@ -18,6 +18,23 @@ PER_PAGE = 250
 UA = {"User-Agent": "opportunity-engine/0.1 (+research tool)"}
 
 
+async def _get(client: httpx.AsyncClient, url: str, params: Optional[dict] = None,
+               tries: int = 7) -> httpx.Response:
+    """GET with polite backoff on 429/5xx (honours Retry-After). Raises after `tries`."""
+    for attempt in range(tries):
+        try:
+            r = await client.get(url, params=params)
+            if r.status_code == 429 or r.status_code >= 500:
+                wait = float(r.headers.get("retry-after") or 0) or min(60, 2 * 2 ** attempt)
+                await asyncio.sleep(wait)
+                continue
+            r.raise_for_status()
+            return r
+        except (httpx.TransportError, httpx.TimeoutException):
+            await asyncio.sleep(min(60, 2 * 2 ** attempt))
+    raise RuntimeError(f"wordpress.org kept rate-limiting/failing after {tries} tries: {url}")
+
+
 def _parse_updated(s: Optional[str]) -> Optional[datetime]:
     if not s:
         return None
@@ -81,18 +98,17 @@ async def ingest(mode: str, value: Optional[str], max_listings: int,
 
     pages_needed = max(1, -(-max_listings // PER_PAGE))
     async with httpx.AsyncClient(timeout=40, headers=UA) as client:
-        first = (await client.get(API, params={**params, "request[page]": 1})).json()
+        first = (await _get(client, API, {**params, "request[page]": 1})).json()
         total_pages = int(first.get("info", {}).get("pages", 1))
         pages = min(pages_needed, total_pages)
         progress(f"wordpress.org reports {first.get('info', {}).get('results', '?')} plugins in scope; "
                  f"ingesting {pages} page(s)")
         results = [first]
-        sem = asyncio.Semaphore(6)
+        sem = asyncio.Semaphore(3)
 
         async def page(n: int):
             async with sem:
-                r = await client.get(API, params={**params, "request[page]": n})
-                r.raise_for_status()
+                r = await _get(client, API, {**params, "request[page]": n})
                 return r.json()
 
         results += await asyncio.gather(*(page(n) for n in range(2, pages + 1)))
@@ -109,12 +125,12 @@ async def ingest(mode: str, value: Optional[str], max_listings: int,
 async def download_trends(slugs: list[str], progress: Callable[[str], None]) -> dict[str, float]:
     """Last-90-day vs prior-90-day downloads ratio per plugin (raw, not yet normalized)."""
     out: dict[str, float] = {}
-    sem = asyncio.Semaphore(12)
+    sem = asyncio.Semaphore(6)
     async with httpx.AsyncClient(timeout=30, headers=UA) as client:
         async def one(slug: str):
             async with sem:
                 try:
-                    r = await client.get(STATS, params={"slug": slug, "limit": 181})
+                    r = await _get(client, STATS, {"slug": slug, "limit": 181}, tries=4)
                     data = r.json()
                 except Exception:
                     return
@@ -146,7 +162,7 @@ async def recent_reviews(slugs: list[str]) -> dict[str, list[dict]]:
         async def one(slug: str):
             async with sem:
                 try:
-                    r = await client.get(REVIEWS_FEED.format(slug=slug))
+                    r = await _get(client, REVIEWS_FEED.format(slug=slug), tries=4)
                     xml = r.text
                 except Exception:
                     return
@@ -173,3 +189,61 @@ def days_since(dt: Optional[datetime]) -> Optional[int]:
     if not dt:
         return None
     return (datetime.now(timezone.utc) - dt).days
+
+
+async def full_directory(progress: Callable[[str], None], ttl_days: float = 7) -> list[Listing]:
+    """Every plugin in the directory (browse=new pages through all ~80k), cached on disk.
+
+    This is the unbiased sampling frame for entrant cohorts: failed entrants with ~0
+    installs are included, unlike popularity/relevance-ranked queries.
+    """
+    import glob
+    import gzip
+    import json
+    import os
+    import time
+
+    data_dir = os.path.join(os.path.dirname(__file__), "..", "..", "data")
+    os.makedirs(data_dir, exist_ok=True)
+    files = sorted(glob.glob(os.path.join(data_dir, "wp_directory_*.json.gz")))
+    if files and time.time() - os.path.getmtime(files[-1]) < ttl_days * 86400:
+        with gzip.open(files[-1], "rt") as f:
+            raw = json.load(f)
+        progress(f"Loaded cached full directory ({len(raw):,} plugins)")
+        return [_to_listing(p) for p in raw]
+
+    keep = ("slug", "name", "short_description", "tags", "author", "active_installs", "rating",
+            "num_ratings", "ratings", "support_threads", "support_threads_resolved", "last_updated",
+            "added", "tested", "downloaded")
+    params = {"action": "query_plugins", "request[per_page]": PER_PAGE, "request[browse]": "new",
+              "request[fields][description]": 0, "request[fields][sections]": 0,
+              "request[fields][banners]": 0, "request[fields][icons]": 0,
+              "request[fields][screenshots]": 0, "request[fields][versions]": 0}
+    async with httpx.AsyncClient(timeout=90, headers=UA) as client:
+        first = (await _get(client, API, {**params, "request[page]": 1})).json()
+        pages = int(first["info"]["pages"])
+        progress(f"Crawling the full wordpress.org directory: {first['info']['results']:,} plugins, "
+                 f"{pages} pages (cached for {ttl_days:.0f} days)")
+        sem = asyncio.Semaphore(3)
+        done = [0]
+
+        async def page(n: int):
+            async with sem:
+                r = await _get(client, API, {**params, "request[page]": n}, tries=9)
+                done[0] += 1
+                if done[0] % 50 == 0:
+                    progress(f"  directory crawl {done[0]}/{pages} pages")
+                return r.json().get("plugins", [])
+
+        results = [first.get("plugins", [])] + await asyncio.gather(*(page(n) for n in range(2, pages + 1)))
+    raw, seen = [], set()
+    for res in results:
+        for p in res:
+            if p.get("slug") and p["slug"] not in seen:
+                seen.add(p["slug"])
+                raw.append({k: p.get(k) for k in keep})
+    path = os.path.join(data_dir, f"wp_directory_{time.strftime('%Y%m%d')}.json.gz")
+    with gzip.open(path, "wt") as f:
+        json.dump(raw, f)
+    progress(f"Crawled {len(raw):,} plugins")
+    return [_to_listing(p) for p in raw]

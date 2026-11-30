@@ -65,7 +65,8 @@
           <b>${res.n_niches}</b> niches <span class="arrow">→</span> <b>${res.n_passed}</b> pass gates
           <span class="arrow">→</span> ranked by <b>${esc(res.assumptions.rank_by)}</b></div>
       </div>
-      <div class="funnel">${res.elapsed_s}s · ${esc(res.generated_at.replace("T", " ").replace("Z", " UTC"))}</div>`;
+      <div class="funnel">${res.elapsed_s}s · ${esc(res.generated_at.replace("T", " ").replace("Z", " UTC"))}</div>
+      ${diagnostics(res)}`;
 
     const top = res.top;
     if (!top.length) {
@@ -78,11 +79,11 @@
     }
 
     $("#ranked-count").textContent = res.ranked.length;
-    $("#ranked-table").innerHTML = `<thead><tr><th>#</th><th>Niche</th><th>Demand</th><th>Displaceable</th><th>Momentum</th><th>Quality inc.</th><th>Risk</th><th>MRR P25</th><th>MRR P50</th><th>Top-3</th><th>Conf.</th></tr></thead><tbody>` +
+    $("#ranked-table").innerHTML = `<thead><tr><th>#</th><th>Niche</th><th>Demand</th><th>Displaceable</th><th>Momentum</th><th>Quality inc.</th><th>Entrants won</th><th>Odds</th><th>If it works</th><th>E[MRR] P25</th><th>Top-3</th><th>Conf.</th></tr></thead><tbody>` +
       res.ranked.map((n) => `<tr><td class="num">${n.ev.rank}</td><td>${esc(n.label)}</td><td class="num">${num(n.metrics.demand)}</td>
         <td class="num">${pct(n.metrics.underserved_share)}</td><td class="num">${mom(n.metrics.momentum)}</td>
-        <td class="num">${n.metrics.quality_count}</td><td>${n.metrics.platform_risk}</td><td class="num">${usd(n.ev.mrr_p25)}</td>
-        <td class="num">${usd(n.ev.mrr_p50)}</td><td class="num">${pct(n.ev.top_k_stability)}</td><td>${conf(n.metrics.confidence)}</td></tr>`).join("") + "</tbody>";
+        <td class="num">${n.metrics.quality_count}</td><td class="num">${record(n.metrics.cohort)}</td><td class="num">${odds(n.ev.odds_p50)}</td>
+        <td class="num">${usd(n.ev.if_works_mrr_p50)}</td><td class="num">${usd(n.ev.mrr_p25)}</td><td class="num">${pct(n.ev.top_k_stability)}</td><td>${conf(n.metrics.confidence)}</td></tr>`).join("") + "</tbody>";
 
     $("#killed-count").textContent = res.killed.length;
     $("#killed-table").innerHTML = `<thead><tr><th>Niche</th><th>Demand</th><th>Listings</th><th>Why it was killed</th></tr></thead><tbody>` +
@@ -92,7 +93,8 @@
     const a = res.assumptions, ec = a.economics;
     const tri = (t) => `${t[0]} / <b>${t[1]}</b> / ${t[2]}`;
     $("#assumptions").innerHTML = `
-      <div class="assume"><h4>Monetization (P10 / P50 / P90)</h4>${Object.entries(ec.shared).map(([k, v]) => `${k}: ${tri(v)}`).join("<br>")}<br>month12_ramp: ${tri(ec.niche.month12_ramp)}</div>
+      <div class="assume"><h4>Monetization (P10 / P50 / P90)</h4>${Object.entries(ec.shared).map(([k, v]) => `${k}: ${tri(v)}`).join("<br>")}</div>
+      ${a.traction ? `<div class="assume"><h4>Entrant odds (measured)</h4>success = ${esc(a.traction)}<br>recent entrant = added ${a.entrant_window_days[0]}–${a.entrant_window_days[1]} days ago<br>shrinkage strength k = ${a.prior_strength} expected successes (chosen by backtest)<br>closed = ≥${a.closed_niche.min_expected} expected successes, ≤${a.closed_niche.max_successes} observed</div>` : ""}
       <div class="assume"><h4>Quality incumbent</h4>${Object.entries(a.quality_definition).map(([k, v]) => `${k}: ${v}`).join("<br>")}</div>
       <div class="assume"><h4>Gates</h4>${Object.entries(a.gates).map(([k, v]) => `${k}: ${v}`).join("<br>")}</div>
       <div class="assume"><h4>Displaceable weight</h4>${Object.entries(a.displaceable_weight).map(([k, v]) => `${k}: ${v}`).join("<br>")}</div>
@@ -101,13 +103,35 @@
     $("#results").scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
+  const odds = (x) => (x == null ? "—" : x < 0.1 ? (x * 100).toFixed(1) + "%" : Math.round(x * 100) + "%");
+  const record = (c) => (c ? `${c.successes}<span class="muted" style="font-size:.7em"> / ${c.entrants}</span>` : "—");
+
+  function winners(c, unit) {
+    if (!c || !c.winners || !c.winners.length) return "";
+    return `<h3>Recent entrants who broke through</h3><table class="comp">${c.winners.map((w) => `<tr><td><a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(w.title.slice(0, 56))}</a>
+      ${w.added ? `<span class="muted small"> · added ${esc(w.added)}</span>` : ""}</td><td class="num">${num(w.demand)}</td><td class="num">${stars(w.rating)}</td></tr>`).join("")}</table>`;
+  }
+
+  function diagnostics(res) {
+    if (!res.base_rates) return "";
+    const br = res.base_rates, bt = res.backtest || {}, sb = res.size_bias || {};
+    const btTxt = bt.status === "ok"
+      ? `<b class="${bt.brier_skill > 0 ? "up" : "down"}">${bt.brier_skill > 0 ? "beats" : "does not beat"}</b> an age-only baseline (Brier skill ${bt.brier_skill.toFixed(3)}, AUC ${bt.auc != null ? bt.auc.toFixed(2) : "—"} vs ${bt.auc_age_only != null ? bt.auc_age_only.toFixed(2) : "—"} age-only, ${bt.entrants.toLocaleString()} entrants)`
+      : `not enough history (${esc(bt.status || "n/a")})`;
+    return `<div class="diag">
+      <div><span class="k">Platform base rate</span>${br.successes ?? 0} of ${(br.entrants ?? 0).toLocaleString()} entrants from the last 2 years reached traction; <b>${odds(br.p_ref)}</b> of those aged 1–2 years did</div>
+      <div><span class="k">Backtest</span>niche track record from 2–4 years ago, predicting today's entrants, ${btTxt}</div>
+      <div><span class="k">Size bias</span>corr(log demand, ranking) = <b>${sb.corr_log_demand != null ? sb.corr_log_demand.toFixed(2) : "—"}</b> ${sb.corr_odds != null ? `<br><span class="muted small">from odds ${sb.corr_odds.toFixed(2)} (should be ≈0) · from payoff ${sb.corr_payoff.toFixed(2)} (bigger niches pay more)</span>` : ""}</div>
+    </div>`;
+  }
+
   const mom = (m) => (m == null ? "—" : `<span class="${m >= 1.05 ? "up" : m < 0.95 ? "down" : ""}">${m.toFixed(2)}×</span>`);
   const conf = (c) => `<span class="tag tag-${c.toLowerCase()}">${c}</span>`;
 
   function rangeBar(ev, lo, hi) {
     const L = Math.log(lo), H = Math.log(Math.max(hi, lo * 1.01));
     const x = (v) => Math.max(0, Math.min(100, ((Math.log(Math.max(v, lo)) - L) / (H - L)) * 100));
-    return `<div class="range" aria-label="Month-12 MRR range">
+    return `<div class="range" aria-label="Expected MRR range">
       <div class="range-track"></div>
       <div class="range-band" style="left:${x(ev.mrr_p10)}%;width:${Math.max(1, x(ev.mrr_p90) - x(ev.mrr_p10))}%"></div>
       <div class="range-mark p25" style="left:${x(ev.mrr_p25)}%"><span>P25</span></div>
@@ -135,10 +159,16 @@
         <div class="metric"><div class="k">Displaceable</div><div class="v">${pct(m.underserved_share)}</div><div class="s">${num(m.displaceable_demand)} ${esc(unit.split(" ").pop())}</div></div>
         <div class="metric"><div class="k">Momentum</div><div class="v">${mom(m.momentum)}</div>${growth}</div>
         <div class="metric"><div class="k">Quality incumbents</div><div class="v">${m.quality_count}<span class="muted" style="font-size:14px"> / ${m.listings}</span></div><div class="s">top-3 hold ${pct(m.top3_share)}</div></div>
+        <div class="metric"><div class="k">Entrants who won</div><div class="v">${record(m.cohort)}</div><div class="s">${m.cohort && m.cohort.expected != null ? `vs ${m.cohort.expected.toFixed(1)} expected for their age` : "no cohort data"}</div></div>
         <div class="metric"><div class="k">Platform risk</div><div class="v ${m.platform_risk === "LOW" ? "" : m.platform_risk === "HIGH" ? "down" : ""}">${m.platform_risk}</div><div class="s">${esc((m.platform_risk_terms || []).slice(0, 3).join(", ") || "no triggers")}</div></div>
       </div>
       <div class="ev">
-        <div class="ev-top"><span class="ev-label">Month-12 MRR if you enter <span class="tag tag-assume">uses assumptions</span></span>
+        ${e.odds_p50 != null ? `<div class="ev-split">
+          <div><span class="k">Odds of traction</span><b>${odds(e.odds_p50)}</b><span class="muted small">range ${odds(e.odds_p10)}–${odds(e.odds_p90)} · measured</span></div>
+          <span class="times">×</span>
+          <div><span class="k">MRR if it works</span><b>${usd(e.if_works_mrr_p50)}</b><span class="muted small">${usd(e.if_works_mrr_p10)}–${usd(e.if_works_mrr_p90)} · ${esc(e.payoff_source || "")}</span></div>
+        </div>` : ""}
+        <div class="ev-top"><span class="ev-label">Expected MRR (risk-weighted) <span class="tag tag-assume">revenue/user is an assumption</span></span>
           <span class="ev-nums">P10 ${usd(e.mrr_p10)} · <b class="up">P25 ${usd(e.mrr_p25)}</b> · P50 ${usd(e.mrr_p50)} · P90 ${usd(e.mrr_p90)}</span></div>
         ${rangeBar(e, lo, hi)}
       </div>
@@ -155,6 +185,7 @@
           <h3>Incumbents</h3>
           <table class="comp">${n.competitors.map((c) => `<tr><td><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title.slice(0, 60))}</a><span class="st st-${c.status}">${c.status}</span></td>
             <td class="num">${num(c.demand)}</td><td class="num">${stars(c.rating)}${c.num_ratings ? ` <span class="muted">(${num(c.num_ratings)})</span>` : ""}</td></tr>`).join("")}</table>
+          ${winners(m.cohort, unit)}
           <h3>14-day validation test</h3>
           <div class="test"><p>${esc(pb.test || "")}</p><p class="kill">${esc(pb.kill || "")}</p></div>
           <details><summary class="muted small" style="cursor:pointer;margin-top:10px">If it passes: next 30 days</summary>

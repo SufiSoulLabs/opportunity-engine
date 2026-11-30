@@ -27,6 +27,9 @@ def classify_listing(l: Listing) -> str:
     else:  # apify
         if l.extra.get("notice", "NONE") != "NONE":
             return "abandoned"
+        age = days_since(l.last_updated)
+        if age is not None and age > config.ABANDONED_DAYS:
+            return "abandoned"
         if rated and l.rating >= q["min_rating"]:
             return "quality"
     if rated and l.rating < config.WEAK_RATING:
@@ -189,6 +192,23 @@ def apply_gates(niche: Niche, platform: str) -> list[str]:
                       f"{1 - m['underserved_share']:.0%} of demand")
     if config.STRICT_PLATFORM_RISK_GATE and m["platform_risk"] == "HIGH":
         failed.append(f"Platform risk HIGH ({', '.join(m['platform_risk_terms'])})")
+
+    # Builder profile (solo, no capital, AI-built): needs partners/licenses/money -> out
+    hay = _niche_text(niche)
+    blockers = [w for w in config.BUILDER_BLOCKERS.get(platform, []) if _has_word(hay, w)]
+    if blockers:
+        failed.append(f"Needs partnerships/licensing a no-capital solo builder lacks ({', '.join(blockers[:3])})")
+    leader = max(niche.listings, key=lambda l: l.demand)
+    brand = [w for w in re.findall(r"[a-z0-9]+", (leader.author or "").lower())
+             if len(w) >= 4 and w not in _GENERIC_AUTHOR_WORDS]
+    b = brand[0] if brand else ""
+    others = sum(1 for l in niche.listings if l is not leader and b and _has_word(l.title.lower(), b))
+    first_party = bool(b and _has_word(leader.title.lower(), b) and others >= 3
+                       and not (platform == "apify" and b == "apify"))
+    m["leader_first_party"] = first_party
+    if first_party and m["leader"]["share"] >= config.GATE_FIRST_PARTY_LEADER_SHARE:
+        failed.append(f"Led by a first-party/official product ({leader.author}, "
+                      f"{m['leader']['share']:.0%} share): its users are rarely displaceable")
     niche.gates_failed = failed
 
     flags = []
@@ -202,12 +222,45 @@ def apply_gates(niche: Niche, platform: str) -> list[str]:
         flags.append(f"One listing holds {m['leader']['share']:.0%} of demand — metrics mostly describe that product")
     if m["leader"]["status"] in ("weak", "abandoned"):
         flags.append(f"Leader is {m['leader']['status']} ({m['leader']['share']:.0%} share)")
-    leader = max(niche.listings, key=lambda l: l.demand)
-    brand = re.findall(r"[a-z0-9]+", (leader.author or "").lower())
     if platform == "apify" and (leader.author or "").strip().lower() == "apify" and m["leader"]["share"] >= 0.3:
         flags.append("Leader is built by Apify itself (platform owner competes here)")
-    elif brand and len(brand[0]) >= 4 and brand[0] in leader.title.lower() and m["leader"]["share"] >= 0.3:
-        flags.append(f"Leader looks first-party/official ({leader.author}) — its demand may be stickier "
-                     "than ratings suggest")
+    elif first_party and m["leader"]["share"] >= 0.3:
+        flags.append(f"Leader looks first-party/official ({leader.author})")
     niche.flags = flags
     return failed
+
+
+def apply_cohort_gates(niche: Niche, platform: str, platform_median_demand: float) -> None:
+    """Closed niche = many recent entrants and none broke through. Untested = few tried."""
+    c = niche.metrics.get("cohort")
+    if not c:
+        return
+    unit = config.ECONOMICS[platform]["unit"]
+    thr = config.TRACTION[platform]
+    if (c.get("expected", 0) >= config.CLOSED_NICHE["min_expected"]
+            and c.get("obs", c["successes"]) <= config.CLOSED_NICHE["max_successes"]):
+        niche.gates_failed.append(f"Closed: {c['successes']}/{c['entrants']} recent entrants reached "
+                                  f"{thr:,} {unit} (an average niche would have produced "
+                                  f"{c['expected']:.1f}) — incumbents keep winning")
+    if c["entrants"] < config.UNTESTED_MAX_ENTRANTS:
+        niche.metrics["untested"] = True
+        if niche.metrics["demand"] >= platform_median_demand:
+            niche.flags.insert(0, f"White space: above-median demand but only {c['entrants']} recent "
+                                  "entrant(s). Check for a hidden barrier (API access, ToS, complexity) first")
+        else:
+            niche.flags.append(f"Untested: only {c['entrants']} recent entrant(s) — odds come from the platform average")
+        downgrade = {"HIGH": "MEDIUM", "MEDIUM": "LOW", "LOW": "LOW"}
+        niche.metrics["confidence"] = downgrade[niche.metrics["confidence"]]
+
+
+def _niche_text(niche: Niche) -> str:
+    top = sorted(niche.listings, key=lambda l: -l.demand)[:8]
+    return " ".join(niche.keywords + [l.title for l in top]).lower()
+
+
+def _has_word(hay: str, w: str) -> bool:
+    return re.search(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])", hay) is not None
+
+
+_GENERIC_AUTHOR_WORDS = {"team", "plugin", "plugins", "wordpress", "the", "studio", "labs", "dev",
+                         "developer", "developers", "software", "official", "inc", "llc", "ltd"}

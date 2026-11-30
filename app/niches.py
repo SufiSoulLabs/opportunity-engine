@@ -1,6 +1,9 @@
 """Group listings into niches (the unit of opportunity) with TF-IDF + k-means."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Optional
+
 import numpy as np
 from sklearn.cluster import KMeans
 from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS, TfidfVectorizer
@@ -28,11 +31,41 @@ PLATFORM_STOP = {
 }
 
 
+@dataclass
+class NicheModel:
+    """The fitted text model, reused to assign out-of-sample listings to niches."""
+    vec: Optional[TfidfVectorizer]
+    km: Optional[KMeans]
+    cohesion: dict[int, float]
+
+    def assign(self, listings: list[Listing], min_ratio: float = 0.6) -> list[Optional[int]]:
+        """Niche id per listing, or None if it isn't similar enough to any niche.
+
+        A listing is kept only if its cosine similarity to the assigned centroid is at
+        least `min_ratio` x that niche's mean member similarity (its cohesion).
+        """
+        if self.vec is None or not listings:
+            return [0 for _ in listings]
+        X = self.vec.transform([l.text.lower() for l in listings])
+        labels = self.km.predict(X)
+        C = self.km.cluster_centers_
+        norms = np.linalg.norm(C, axis=1)
+        norms[norms == 0] = 1.0
+        out: list[Optional[int]] = []
+        for s in range(0, X.shape[0], 5000):
+            S = np.asarray(X[s:s + 5000] @ C.T) / norms[None, :]
+            lab = labels[s:s + 5000]
+            sims = S[np.arange(len(lab)), lab]
+            for c, sim in zip(lab, sims):
+                out.append(int(c) if sim > 0 and sim >= min_ratio * self.cohesion.get(int(c), 1.0) else None)
+        return out
+
+
 def build_niches(listings: list[Listing], platform: str, seed: int = 0,
-                 extra_stop: set[str] | None = None) -> list[Niche]:
+                 extra_stop: set[str] | None = None) -> tuple[list[Niche], NicheModel]:
     n = len(listings)
     if n < 6:
-        return [Niche(0, "all listings", [], listings)]
+        return [Niche(0, "all listings", [], listings)], NicheModel(None, None, {0: 1.0})
     stop = list(ENGLISH_STOP_WORDS | PLATFORM_STOP.get(platform, set()) | (extra_stop or set()))
     vec = TfidfVectorizer(stop_words=stop, ngram_range=(1, 2), min_df=2, max_df=0.25,
                           sublinear_tf=True, token_pattern=r"(?u)\b[a-zA-Z][a-zA-Z0-9\-]+\b")
@@ -64,4 +97,4 @@ def build_niches(listings: list[Listing], platform: str, seed: int = 0,
                 break
         label = " · ".join(kws[:3])
         niches.append(Niche(id=c, label=label, keywords=kws, listings=members, cohesion=cohesion))
-    return niches
+    return niches, NicheModel(vec, km, {n_.id: n_.cohesion for n_ in niches})
