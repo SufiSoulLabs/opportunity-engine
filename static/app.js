@@ -194,7 +194,7 @@
           <span class="times">×</span>
           <div><span class="k">MRR if it works</span><b>${usd(e.if_works_mrr_p50)}</b><span class="muted small">${usd(e.if_works_mrr_p10)}–${usd(e.if_works_mrr_p90)} · ${esc(e.payoff_source || "")}${e.exit_value_p50 ? ` · sale ≈ ${usd(e.exit_value_p50)} (3.9× profit · assumption)` : ""}</span></div>
         </div>` : ""}
-        <div class="ev-top"><span class="ev-label">Expected MRR (risk-weighted) <span class="tag tag-assume">revenue/user is an assumption</span></span>
+        <div class="ev-top"><span class="ev-label">Expected MRR (risk-weighted) ${e.price_measured ? `<span class="tag tag-measured">measured price: $${Math.round(e.measured_price_25u)}/mo (25 seats)</span> <span class="tag tag-assume">paid-site share is an assumption</span>` : `<span class="tag tag-assume">revenue/user is an assumption</span>`}</span>
           <span class="ev-nums">P10 ${usd(e.mrr_p10)} · <b class="up">P25 ${usd(e.mrr_p25)}</b> · P50 ${usd(e.mrr_p50)} · P90 ${usd(e.mrr_p90)}</span></div>
         ${rangeBar(e, lo, hi)}
       </div>
@@ -320,8 +320,10 @@
       v.timetravel && v.timetravel.gates ? ["T3b Gate check", v.timetravel.gates] : null,
       v.stability && v.stability.wordpress ? ["T4 Stability (WP)", v.stability.wordpress] : null,
       v.stability && v.stability.apify ? ["T4 Stability (Apify)", v.stability.apify] : null,
+      v.stability && v.stability.atlassian ? ["T4 Stability (Atlassian)", v.stability.atlassian] : null,
       v.audit && v.audit.wordpress ? ["T5 Data audit (WP)", v.audit.wordpress] : null,
       v.audit && v.audit.apify ? ["T5 Data audit (Apify)", v.audit.apify] : null,
+      v.audit && v.audit.atlassian ? ["T5 Data audit (Atlassian)", v.audit.atlassian] : null,
       v.forecasts ? ["T6 Forecast ledger", v.forecasts] : null,
     ].filter(Boolean);
 

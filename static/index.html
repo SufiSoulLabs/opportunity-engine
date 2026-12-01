@@ -31,7 +31,7 @@
       <form class="search" id="analyze-form" autocomplete="off">
         <div class="field grow">
           <label for="url-input">Marketplace URL</label>
-          <input id="url-input" name="url" type="text" placeholder="wordpress.org/plugins  ·  apify.com/store" required />
+          <input id="url-input" name="url" type="text" placeholder="marketplace.atlassian.com  ·  wordpress.org/plugins  ·  apify.com/store" required />
         </div>
         <div class="field">
           <label for="focus-input">Focus <span class="muted">(optional)</span></label>
@@ -45,10 +45,11 @@
       </form>
       <div class="examples" id="examples">
         <span class="muted">Try</span>
+        <button type="button" class="chip" data-url="https://marketplace.atlassian.com/">marketplace.atlassian.com</button>
+        <button type="button" class="chip" data-url="https://marketplace.atlassian.com/?product=jira">Atlassian · jira</button>
+        <button type="button" class="chip" data-url="https://marketplace.atlassian.com/?product=confluence">Atlassian · confluence</button>
         <button type="button" class="chip" data-url="https://wordpress.org/plugins/">wordpress.org/plugins</button>
-        <button type="button" class="chip" data-url="https://wordpress.org/plugins/tags/woocommerce/">WP · woocommerce</button>
         <button type="button" class="chip" data-url="https://apify.com/store">apify.com/store</button>
-        <button type="button" class="chip" data-url="https://apify.com/store?search=linkedin">Apify · linkedin</button>
       </div>
     </section>
 
@@ -85,8 +86,8 @@
       <li><b>Ingest.</b> Pull every listing in scope from the platform's public API: installs or users, ratings, last update, support threads, and 7/30/90-day users.</li>
       <li><b>Cluster.</b> Group listings into niches using TF-IDF and k-means. The niche is what gets ranked, not a single product.</li>
       <li><b>Measure.</b> Total demand, momentum (download trend or recent-user ratio compared with the platform median), the number of quality incumbents, how much demand is displaceable, how concentrated the niche is, and how much demand sits on abandoned listings.</li>
-      <li><b>Gate.</b> Kill any niche that is too small, shrinking, or already saturated by quality incumbents. Also kill niches that a solo builder with no capital can't enter (payments, banking, licensing), and niches led by the official product of the brand they integrate with. A strength in one area cannot make up for a failed gate.</li>
-      <li><b>Entrant track record.</b> Every listing added in the last 2 years is assigned to a niche, including the failures with ~0 users (wordpress.org: the full ~80k directory; Apify: long-tail search plus creation dates). Success means ≥1,000 active installs (WordPress) or ≥100 monthly users (Apify). Only <b>newcomers</b> count: entrants from the platform owner or from authors who already had an established listing are excluded. Each niche is scored by observed vs. expected successes for its entrants' ages, so niches aren't flattered by having older entrants. <b>Closed</b>: an average niche would have produced ≥3 successes, but this one produced none. <b>White space</b>: high demand but fewer than 5 recent entrants. It passes, flagged, with lower confidence.</li>
+      <li><b>Gate.</b> Kill any niche that is too small or shrinking (crowding is a soft warning flag, not a hard kill, after the time-machine test proved crowded niches still produce winners). Also kill niches that a solo builder with no capital can't enter (payments, banking, licensing), and niches led by the official product of the brand they integrate with. A strength in one area cannot make up for a failed gate.</li>
+      <li><b>Entrant track record.</b> Every listing added in the last 2 years is assigned to a niche, including the failures with ~0 users (wordpress.org: ~80k plugins; Apify: ~122k actors; Atlassian Cloud: ~7,870 apps with true launch dates from oldest all-hosting version and oldest review). Success means ≥1,000 active installs (WordPress), ≥100 monthly users (Apify), or ≥100 company installs (Atlassian Cloud). Only <b>newcomers</b> count: entrants from the platform owner or from authors who already had an established listing are excluded. Each niche is scored by observed vs. expected successes for its entrants' ages, so niches aren't flattered by having older entrants. <b>Closed</b>: an average niche would have produced ≥3 successes, but this one produced none. <b>White space</b>: high demand but fewer than 5 recent entrants. It passes, flagged, with lower confidence.</li>
       <li><b>Backtest.</b> The 2–4-year-old cohort predicts which recent entrants succeed, compared with an age-only baseline. The shrinkage setting is picked on one half of the niches and scored on the other half, repeated 10 times, so it never grades its own homework. A 1,000-draw bootstrap over niches gives a 90% interval, plus Murphy's split into <b>reliability</b> (are probabilities honest?) and <b>resolution</b> (can it separate niches?). Niche history is only trusted if the whole interval is above zero.</li>
       <li><b>Coverage.</b> The report shows how much of the catalogue was actually read against what the platform reports. When Apify leaves out 30-day users, the value is filled from the 7- or 90-day figure. Listings with no usage data at all are dropped and counted, never treated as zero.</li>
       <li><b>Platform owner (measured, not guessed).</b> Research is split: Amazon/Google Play studies found owner entry hurt small makers (Zhu &amp; Liu 2018; Wen &amp; Zhu 2019), while Google Photos boosted them (Foerderer et al. 2018). So the engine measures before-vs-after newcomer success around past owner entries on this store. Durability is cut only if the store's own data shows harm; otherwise it stays a neutral flag.</li>

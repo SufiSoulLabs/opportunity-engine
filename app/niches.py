@@ -28,6 +28,11 @@ PLATFORM_STOP = {
               "web", "page", "pages", "website", "websites", "online", "list", "lists", "scraped",
               "structured", "fields", "quickly", "instantly", "bulk", "proxy", "proxies", "login",
               "no", "need", "without", "tools", "monitoring", "automate", "automation"},
+    "atlassian": {"jira", "confluence", "atlassian", "cloud", "app", "apps", "plugin", "plugins",
+                  "addon", "add", "tool", "tools", "team", "teams", "easy", "simple", "free",
+                  "pro", "plus", "manage", "management", "create", "use", "using", "data", "work",
+                  "projects", "project", "issues", "issue", "pages", "page", "content", "easily",
+                  "powerful", "custom", "s", "help", "helps", "better", "fast", "new", "solution"},
 }
 
 

@@ -18,7 +18,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m pytest -q tests
 ```
 
-The first run per platform crawls the full catalogue (wordpress.org ~80k plugins, ~2 min; Apify ~122k actors + creation dates, ~7 min). Crawls are cached for 7 days in `data/`.
+The first run per platform crawls the full catalogue (wordpress.org ~80k plugins, ~2 min; Apify ~122k actors + creation dates, ~7 min; Atlassian Cloud ~7,870 apps + true launch dates, ~6 min). Crawls are cached for 7 days in `data/`.
 
 Optional: `export GEMINI_API_KEY=...` turns on LLM grouping of negative reviews into specific unmet needs.
 
@@ -28,23 +28,24 @@ Optional: `export GEMINI_API_KEY=...` turns on LLM grouping of negative reviews 
 |---|---|---|---|---|
 | wordpress.org | `/plugins/`, `/plugins/tags/<t>/`, `/plugins/search/<q>/`, `/plugins/browse/<x>/` | active installs | last-90 vs prior-90-day downloads, relative to the platform median | the full directory (`browse=new`), which includes every failure |
 | Apify Store | `/store`, `/store?search=<q>`, `/store/categories/<c>` | 30-day unique users | 30d/90d and 7d/30d user ratios, relative to the platform median | the full store (~122k actors); `createdAt` for the top 10 + a weighted random sample of ≤150 per niche via the public actor API |
+| Atlassian Cloud Marketplace | `marketplace.atlassian.com/`, `?product=jira`, `?product=confluence`, `?query=<q>`, `/categories/<c>` | active company installs | Cloud version cadence & review activity (flag when flat) | the full Cloud marketplace (~7,870 apps); true launch date = min(oldest all-hosting version, oldest review) for top 10 + weighted sample of ≤60 per niche, plus measured 25-seat monthly USD prices and 1–3★ reviews |
 
 Any other URL is rejected on purpose.
 
-## Method (v2)
+## Method (v5)
 
 ```
 URL → adapter → TF-IDF + k-means niches → measure → stage-1 gates
     → entrant cohorts (full frame, newcomers only, age-standardised O/E) → closed / white-space gates
-    → temporal backtest picks shrinkage k → Monte Carlo EV → reviews → playbook → snapshot
+    → temporal backtest picks shrinkage k → Monte Carlo EV (measured pricing where available) → reviews → playbook → snapshot
 ```
 
 1. **Gates (non-compensatory).** A niche is killed if any of these apply:
-   - too small, shrinking, or saturated by quality incumbents
+   - too small or shrinking (crowding/saturation is a soft warning flag, not a hard kill, after T3b proved crowded niches still produce winners)
    - a **builder-profile** block: needs payments, banking or licensing that a solo builder with no capital lacks
    - led (≥50% share) by the official product of the brand the niche integrates with
 2. **Entrant track record.**
-   - Every listing added 3–24 months ago is assigned to a niche with the fitted text model. Success means ≥1,000 installs (WordPress) or ≥100 monthly users (Apify).
+   - Every listing added 3–24 months ago is assigned to a niche with the fitted text model. Success means ≥1,000 installs (WordPress), ≥100 monthly users (Apify), or ≥100 company installs (Atlassian Cloud).
    - **Newcomers only.** Entrants from the platform owner, or from authors who already had an established listing, are excluded. They launch into an existing user base, and you won't.
    - Each niche gets **observed vs. expected** successes, where "expected" uses the platform rate for each entrant's age. Young entrants haven't had time to grow, so raw rates would flatter niches with older entrants.
 3. **Closed / White space.**
@@ -56,20 +57,20 @@ URL → adapter → TF-IDF + k-means niches → measure → stage-1 gates
 
 | Module | Role |
 |---|---|
-| `app/adapters/*` | Bulk ingestion, the full WP directory, download trends, the reviews feed, Apify actor details |
+| `app/adapters/*` | Bulk ingestion, full WP directory / Apify store / Atlassian Cloud marketplace, download trends, reviews feeds, real Atlassian pricing |
 | `app/niches.py` | Clustering, plus `NicheModel.assign` for out-of-sample listings |
 | `app/cohorts.py` | Entrant cohorts, newcomer filter, age-standardised O/E, temporal backtest, choice of `k` |
 | `app/metrics.py` | Listing status, displaceable demand, momentum, platform risk, gates (incl. builder, closed, white space) |
 | `app/ev.py` | Odds × payoff Monte Carlo; size-bias diagnostic |
 | `app/reviews.py` | Complaint lexicon over 1–3★ reviews (+ optional LLM grouping); structural gap evidence |
-| `app/store.py` | SQLite: snapshots, runs, outcomes, tests, frame snapshots, forecast ledger, Apify metadata cache |
+| `app/store.py` | SQLite: snapshots, runs, outcomes, tests, frame snapshots, forecast ledger, metadata cache |
 | `app/calibration.py` | Bayesian test updating, personal calibration multiplier, kill pivots |
 | `app/validate.py` | Accuracy test battery: T1 synthetic, T2 placebo (200×), T4 seed stability, T5 live audit, T6 ledger |
 | `app/timetravel.py` | T3/T3b WordPress time machine (Wayback Nov 2024 → real Nov 2025 newcomer outcomes vs baselines) |
 | `app/clock.py` | Freezable clock so the real pipeline runs cleanly "as of" a past date |
 | `app/config.py` | **Every assumption and threshold** |
 
-## Accuracy battery (v4)
+## Accuracy battery (v4–v5)
 
 ```bash
 .venv/bin/python -m app.validate              # T1, T2, T4, T5, T6 -> data/validate.json
@@ -83,19 +84,20 @@ URL → adapter → TF-IDF + k-means niches → measure → stage-1 gates
 - **T5 Live data audit:** 30 random listings re-fetched live; requires ≥ 95% field match.
 - **T6 Forward forecast ledger:** monthly hash-locked snapshot of top picks, due for scoring at 6 and 12 months.
 
-## Research upgrades (v4)
+## Research upgrades (v4–v5)
 
 - **Weitzman (1979) Pandora's box (`test_next_rank`):** ranks niches by reservation value using zero-cash slot opportunity cost so wide-upside niches move ahead of dull safe ones.
 - **Measured platform-owner effect (Foerderer et al. 2018 vs Wen & Zhu 2019):** before-vs-after newcomer success around owner entries; durability is only cut if the store's data shows harm.
 - **Murphy (1973) Brier decomposition:** separates calibration error (reliability) from niche separation (resolution).
 - **Sale value:** Acquire.com Jan 2026 median 3.9× annual profit (assumption).
+- **Atlassian Cloud measured pricing + Connect EOL (v5):** pulls live 25-seat monthly USD prices per niche instead of guessing, flags niches where legacy Connect apps (EOL Jan 2027) hold ≥15% share, and uses `min(oldest all-hosting version, oldest review)` so Forge migrations can't masquerade as newcomers.
 
 ## Known limitations (be honest about these)
 
 - **The backtest is weak, and it's reported per run (out-of-sample, 90% niche-bootstrap CI + Murphy split).**
 - **Apify base rate (2.6%) is for the areas you can enter.** Crowded categories hidden by the 19 Nov 2026 Store search change are removed before odds are measured.
 - **Absolute dollar figures are low and uncalibrated.** They're the expected value for an *average newcomer*, including hobby plugins. A deliberate entrant who runs the validation test should do better.
-- **Monetization parameters and exit multiples are assumptions.** They're shared across niches, so they barely change the ranking.
+- **Exit multiples (and WP/Apify monetization) are assumptions.** Atlassian uses live 25-seat pricing per niche, while paid-site conversion share and exit multiples remain assumptions.
 - **Zero cash:** every validation playbook uses free channels only (no ads, no paid tools).
 
 ## Test loop

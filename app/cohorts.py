@@ -17,7 +17,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from . import clock, config, store
-from .adapters import apify, wordpress
+from .adapters import apify, atlassian, wordpress
 from .models import Listing, Niche
 from .niches import NicheModel
 
@@ -30,7 +30,8 @@ def _parse_iso(s: Optional[str]) -> Optional[datetime]:
     if not s:
         return None
     try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
     except ValueError:
         return None
 
@@ -125,6 +126,9 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
     elif platform == "wordpress":
         raw = await wordpress.full_directory(progress)
         crawl = dict(wordpress.CRAWL_STATS)
+    elif platform == "atlassian":
+        raw = await atlassian.full_marketplace(progress)
+        crawl = dict(atlassian.CRAWL_STATS)
     else:
         raw = await apify.full_store(progress)
         crawl = dict(apify.CRAWL_STATS)
@@ -162,21 +166,23 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
                 or (platform == "apify" and l.extra.get("username") in owners))
 
     owner_ls = {nid: [l for l in mem.values() if _is_owner(l)] for nid, mem in members.items()}
-    if platform == "apify":
-        ometa = await apify.actor_details([l.id for ls in owner_ls.values() for l in ls], progress)
+    if platform in ("apify", "atlassian"):
+        fetch_meta = apify.actor_details if platform == "apify" else atlassian.version_dates
+        ometa = await fetch_meta([l.id for ls in owner_ls.values() for l in ls], progress)
         for ls in owner_ls.values():
             for l in ls:
                 l.added = _parse_iso((ometa.get(l.id) or (None, None))[0]) or l.added
 
     sampled_from: dict[int, int] = {}
     weight: dict[str, float] = {}   # inverse sampling probability, so forced top-10 can't inflate odds
-    if platform == "apify":
+    if platform in ("apify", "atlassian"):
+        fetch_meta = apify.actor_details if platform == "apify" else atlassian.version_dates
         rng = random.Random(0)
         want: list[str] = []
         for nid, mem in members.items():
             ls = sorted(mem.values(), key=lambda l: -l.demand)
             top, rest = ls[:10], ls[10:]
-            cap = config.COHORT_DETAIL_SAMPLE["apify"]
+            cap = config.COHORT_DETAIL_SAMPLE[platform]
             picked = rng.sample(rest, cap - len(top)) if len(rest) > cap - len(top) else rest
             sample = top + picked
             for l in picked:
@@ -184,7 +190,7 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
             sampled_from[nid] = len(ls)
             members[nid] = {l.id: l for l in sample}
             want += [l.id for l in sample]
-        meta = await apify.actor_details(want, progress)
+        meta = await fetch_meta(want, progress)
         for mem in members.values():
             for l in mem.values():
                 cr, mo = meta.get(l.id, (None, None))
@@ -195,7 +201,9 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
     RB, OB = config.RECENT_AGE_BUCKETS, config.OLD_AGE_BUCKETS
     # Newcomer odds only: drop entrants launched by the platform owner or by an author who
     # already had an established listing (they launch into an existing user base).
-    backed = _backed_ids(raw + [l for n in niches for l in n.listings], platform)
+    # Put `members` first so deduplication inside _backed_ids keeps the fetched `l.added` dates!
+    pop_members = [l for mem in members.values() for l in mem.values()]
+    backed = _backed_ids(pop_members + [l for n in niches for l in n.listings] + raw, platform)
     excluded = {nid: sum(1 for l in mem.values() if l.id in backed) for nid, mem in members.items()}
     indie = {nid: [l for l in mem.values() if l.id not in backed] for nid, mem in members.items()}
     rec_ent = {nid: _entrants(ls, RB) for nid, ls in indie.items()}

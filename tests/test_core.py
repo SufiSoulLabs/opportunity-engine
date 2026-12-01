@@ -42,9 +42,10 @@ def _niche(listings, nid=0):
     return n
 
 
-def test_saturated_niche_is_gated():
+def test_saturated_niche_is_flagged_not_killed():
     n = _niche([wp(f"q{i}", 1e6, 4.8, 500, 5) for i in range(4)])
-    assert any("Saturated" in g for g in n.gates_failed)
+    assert n.passed and n.metrics["saturated"]
+    assert any("Crowded:" in f for f in n.flags)
 
 
 def _cohort(n, entrants, successes, winners=(), rate=0.05):
@@ -409,3 +410,50 @@ def test_forecast_ledger_lock_and_tamper(tmp_db):
         c.execute("UPDATE forecasts SET due_6m='2099-01-01' WHERE id=?", (fs[0]["id"],))
     assert not store.list_forecasts("wordpress")[0]["intact"]
 
+
+# ---------------------------------------------------------------------------
+# v5: Atlassian Cloud Marketplace adapter, real pricing, Connect EOL flag
+# ---------------------------------------------------------------------------
+def test_atlassian_routing_and_pricing_parser():
+    from app.adapters import atlassian
+    t1 = route("https://marketplace.atlassian.com/")
+    t2 = route("https://marketplace.atlassian.com/?product=jira")
+    t3 = route("https://marketplace.atlassian.com/?query=gantt")
+    assert (t1.platform, t1.mode) == ("atlassian", "all")
+    assert (t2.platform, t2.mode, t2.value) == ("atlassian", "product", "jira")
+    assert (t3.platform, t3.mode, t3.value) == ("atlassian", "search", "gantt")
+
+    pr = {"items": [
+        {"unitCount": 10, "amount": 0.0, "monthsValid": 1},
+        {"unitCount": 25, "amount": 600.0, "monthsValid": 12},
+    ]}
+    assert atlassian.parse_monthly_price_for_team(pr, 25) == pytest.approx(50.0)
+    pr_unit = {"items": [], "perUnit": {"items": [{"amount": 2.0, "monthsValid": 1}]}}
+    assert atlassian.parse_monthly_price_for_team(pr_unit, 25) == pytest.approx(50.0)
+
+
+def test_atlassian_connect_eol_is_weak_and_measured_price_drives_ev():
+    def atl(i, demand, connect=False):
+        return Listing("atlassian", f"k{i}", f"App {i}", f"workflow app {i}", f"https://marketplace.atlassian.com/apps/{i}",
+                       f"Vendor{i}", demand, 4.7, 50, last_updated=NOW - timedelta(days=20),
+                       added=NOW - timedelta(days=400), extra={"connect": connect, "payment": "atlassian"})
+
+    n_hi = Niche(0, "enterprise", ["enterprise"], [atl(i, 500, connect=(i < 2)) for i in range(4)])
+    n_lo = Niche(1, "cheap", ["cheap"], [atl(i + 10, 500, connect=False) for i in range(4)])
+    for n in (n_hi, n_lo):
+        metrics.measure(n, "atlassian")
+        metrics.apply_gates(n, "atlassian")
+        _cohort(n, 20, 2, winners=[200, 300, 500])
+    assert n_hi.metrics["connect_share"] == pytest.approx(0.5)
+    assert any("Legacy Connect" in f for f in n_hi.flags)
+    from app import reviews
+    assert any("legacy Connect EOL" in g for g in reviews.structural_gaps(n_hi, "atlassian"))
+    # Old Atlassian apps (>3y) should NOT show 100% new_entrant_share
+    old_atl = Niche(2, "old", ["old"], [Listing("atlassian", f"o{i}", f"Old {i}", f"old {i}", "u", f"v{i}", 500, 4.7, 50,
+                    last_updated=NOW - timedelta(days=20), added=NOW - timedelta(days=1500), extra={"connect": False}) for i in range(4)])
+    metrics.measure(old_atl, "atlassian")
+    assert old_atl.metrics["new_entrant_share"] == pytest.approx(0.0)
+    n_hi.metrics["measured_price_25u"] = 200.0
+    n_lo.metrics["measured_price_25u"] = 20.0
+    ev.simulate([n_hi, n_lo], "atlassian", {"p_ref": 0.1, "k": 4, "winner_demands": [200, 400], "owner_effect": {"hurts": False}})
+    assert n_hi.ev["price_measured"] and n_hi.ev["if_works_mrr_p50"] > n_lo.ev["if_works_mrr_p50"] * 4

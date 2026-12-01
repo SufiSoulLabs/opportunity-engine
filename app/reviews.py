@@ -92,7 +92,8 @@ def structural_gaps(niche: Niche, platform: str) -> list[str]:
         g.append(f"{sc['abandoned']} abandoned/under-maintenance listing(s) holding "
                  f"{m['abandoned_share']:.0%} of demand")
     if sc["weak"]:
-        g.append(f"{sc['weak']} weak incumbent(s) rated < {config.WEAK_RATING}★")
+        why = f"rated < {config.WEAK_RATING}★ or legacy Connect EOL" if platform == "atlassian" else f"rated < {config.WEAK_RATING}★"
+        g.append(f"{sc['weak']} weak incumbent(s) ({why})")
     if sc["unproven"] and sc["unproven"] >= m["listings"] / 2:
         g.append(f"{sc['unproven']}/{m['listings']} listings have too few reviews to prove quality")
     if m.get("unresolved_support_share") and m["unresolved_support_share"] >= 0.3:

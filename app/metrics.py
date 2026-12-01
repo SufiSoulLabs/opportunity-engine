@@ -17,10 +17,14 @@ from .models import Listing, Niche
 def classify_listing(l: Listing) -> str:
     q = config.QUALITY[l.platform]
     rated = l.rating is not None and l.num_ratings >= q["min_ratings"]
-    if l.platform == "wordpress":
+    if l.platform in ("wordpress", "atlassian"):
         age = days_since(l.last_updated)
         if age is not None and age > config.ABANDONED_DAYS:
             return "abandoned"
+        # Atlassian Connect reaches End of Support Jan 2027 (25% fee vs 0% for Forge up to $1M):
+        # legacy Connect incumbents are migration-vulnerable rather than entrenched quality.
+        if l.platform == "atlassian" and l.extra.get("connect"):
+            return "weak"
         fresh = age is not None and age <= q["max_days_since_update"]
         if rated and l.rating >= q["min_rating"] and fresh:
             return "quality"
@@ -145,8 +149,11 @@ def measure(niche: Niche, platform: str) -> dict:
         if rated:
             w = sum(l.demand for l in rated) or 1
             m["avg_rating"] = sum(l.rating * l.demand for l in rated) / w
-        m["new_entrant_share"] = dshare(
-            lambda l: l.extra.get("users_total", 0) <= 1.5 * max(l.extra.get("users90", 0), 1))
+        if platform == "atlassian":
+            m["new_entrant_share"] = dshare(lambda l: (days_since(l.added) or 99999) <= 3 * 365)
+        else:
+            m["new_entrant_share"] = dshare(
+                lambda l: l.extra.get("users_total", 0) <= 1.5 * max(l.extra.get("users90", 0), 1))
         models: dict[str, int] = {}
         for l in L:
             pm = l.extra.get("pricing", {}).get("model", "FREE")
@@ -186,10 +193,9 @@ def apply_gates(niche: Niche, platform: str) -> list[str]:
         failed.append(f"Demand below floor ({m['demand']:,.0f} < {g['min_demand']:,} {unit})")
     if m["momentum"] is not None and m["momentum"] < g["min_momentum"]:
         failed.append(f"Shrinking: momentum {m['momentum']:.2f}× platform median (< {g['min_momentum']})")
-    if (m["underserved_share"] < g["saturated_underserved_share"]
-            and m["quality_count"] >= g["saturated_min_quality"]):
-        failed.append(f"Saturated: {m['quality_count']} quality incumbents hold "
-                      f"{1 - m['underserved_share']:.0%} of demand")
+    saturated = (m["underserved_share"] < g["saturated_underserved_share"]
+                 and m["quality_count"] >= g["saturated_min_quality"])
+    m["saturated"] = saturated
     if config.STRICT_PLATFORM_RISK_GATE and m["platform_risk"] == "HIGH":
         failed.append(f"Platform risk HIGH ({', '.join(m['platform_risk_terms'])})")
 
@@ -204,7 +210,8 @@ def apply_gates(niche: Niche, platform: str) -> list[str]:
     b = brand[0] if brand else ""
     others = sum(1 for l in niche.listings if l is not leader and b and _has_word(l.title.lower(), b))
     first_party = bool(b and _has_word(leader.title.lower(), b) and others >= 3
-                       and not (platform == "apify" and b == "apify"))
+                       and not (platform == "apify" and b == "apify")
+                       and not (platform == "atlassian" and b == "atlassian"))
     m["leader_first_party"] = first_party
     if first_party and m["leader"]["share"] >= config.GATE_FIRST_PARTY_LEADER_SHARE:
         failed.append(f"Led by a first-party/official product ({leader.author}, "
@@ -235,6 +242,14 @@ def apply_gates(niche: Niche, platform: str) -> list[str]:
     niche.gates_failed = failed
 
     flags = []
+    if saturated:
+        flags.append(f"Crowded: {m['quality_count']} quality incumbents hold {1 - m['underserved_share']:.0%} of demand "
+                     "(flag only — v4 time machine showed crowded areas still allow sub-niche newcomers)")
+    if platform == "atlassian":
+        conn_share = sum(l.demand for l in niche.listings if l.extra.get("connect")) / max(m["demand"], 1)
+        m["connect_share"] = conn_share
+        if conn_share >= 0.15:
+            flags.append(f"Legacy Connect apps hold {conn_share:.0%} of demand (Connect ends Jan 2027, 25% fee vs 0% for Forge up to $1M)")
     if m["momentum"] is None:
         flags.append("Momentum not measurable (low coverage) — assumed neutral, wider range")
     if m["platform_risk"] != "LOW":

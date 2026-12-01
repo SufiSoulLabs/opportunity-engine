@@ -20,7 +20,7 @@ import httpx
 import numpy as np
 
 from . import cohorts, config, ev, metrics, niches as niche_mod, pipeline, store
-from .adapters import apify, wordpress
+from .adapters import apify, atlassian, wordpress
 from .models import Listing, Niche
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
@@ -179,12 +179,18 @@ async def test_stability(platform: str, progress: Callable[[str], None] = print,
                          seeds: Optional[int] = None) -> dict:
     """Re-run the pipeline across 5 clustering seeds (same listings) and check top-10 overlap."""
     seeds = seeds or config.VALIDATION["stability_seeds"]
-    url = "https://wordpress.org/plugins/" if platform == "wordpress" else "https://apify.com/store"
+    urls = {"wordpress": "https://wordpress.org/plugins/", "apify": "https://apify.com/store",
+            "atlassian": "https://marketplace.atlassian.com/"}
+    url = urls[platform]
     progress(f"T4 Stability ({platform}): running {seeds} clustering seeds…")
     if platform == "wordpress":
         raw = await wordpress.full_directory(lambda _: None)
         listings = sorted((l for l in raw if l.demand > 0), key=lambda l: -l.demand)[: config.DEFAULT_MAX_LISTINGS["wordpress"]]
         trends = {}   # skip live trend calls across 5 seeds; keeps stability focused on clustering
+    elif platform == "atlassian":
+        raw = await atlassian.full_marketplace(lambda _: None)
+        listings = sorted((l for l in raw if l.demand > 0), key=lambda l: -l.demand)[: config.DEFAULT_MAX_LISTINGS["atlassian"]]
+        trends = None
     else:
         raw = await apify.full_store(lambda _: None)
         listings = sorted((l for l in raw if l.demand == l.demand and l.demand > 0),
@@ -264,6 +270,43 @@ async def test_audit(platform: str, progress: Callable[[str], None] = print,
                     else:
                         mismatches.append({"id": l.id, "field": fld, "cached": getattr(l, fld), "live": getattr(live, fld)})
                 await asyncio.sleep(0.15)
+        elif platform == "atlassian":
+            raw = await atlassian.full_marketplace(lambda _: None)
+            pool = [l for l in raw if l.demand >= 10]
+            sample = rng.sample(pool, min(n, len(pool)))
+            for l in sample:
+                try:
+                    r = await client.get(f"{atlassian.BASE}/addons", params={"hosting": "cloud", "text": l.id, "limit": 5})
+                    d = None
+                    if r.status_code == 200:
+                        for cand in (r.json().get("_embedded") or {}).get("addons") or []:
+                            if cand.get("key") == l.id:
+                                d = cand
+                                break
+                    if d is None:
+                        r2 = await client.get(f"{atlassian.BASE}/addons/{l.id}", params={"hosting": "cloud"})
+                        if r2.status_code != 200:
+                            continue
+                        d = r2.json()
+                    emb = d.get("_embedded") or {}
+                    live_d = float((emb.get("distribution") or {}).get("totalInstalls") or 0)
+                    live_r = (emb.get("reviews") or {}).get("averageStars")
+                    live_rc = int((emb.get("reviews") or {}).get("count") or 0)
+                    live_v = ((emb.get("vendor") or {}).get("name") or "").strip().lower()
+                except Exception:
+                    continue
+                for fld, ok, lv in (
+                    ("demand", abs(live_d - l.demand) / max(live_d, 10) <= 0.15, live_d),
+                    ("rating", (live_r is None and l.rating is None) or (live_r is not None and l.rating is not None and abs(float(live_r) - l.rating) <= 0.2) or (live_rc == 0 and l.num_ratings == 0), live_r),
+                    ("num_ratings", abs(live_rc - l.num_ratings) <= max(3, 0.05 * live_rc), live_rc),
+                    ("author", live_v == (l.author or "").strip().lower(), live_v),
+                ):
+                    checked += 1
+                    if ok:
+                        matched += 1
+                    else:
+                        mismatches.append({"id": l.id, "field": fld, "cached": getattr(l, fld), "live": lv})
+                await asyncio.sleep(0.1)
         else:
             raw = await apify.full_store(lambda _: None)
             pool = [l for l in raw if l.demand == l.demand and l.demand >= 10]
@@ -345,10 +388,12 @@ async def run_all(with_timetravel: bool = False, progress: Callable[[str], None]
         "stability": {
             "wordpress": await test_stability("wordpress", progress),
             "apify": await test_stability("apify", progress),
+            "atlassian": await test_stability("atlassian", progress),
         },
         "audit": {
             "wordpress": await test_audit("wordpress", progress),
             "apify": await test_audit("apify", progress),
+            "atlassian": await test_audit("atlassian", progress),
         },
         "forecasts": test_forecasts(),
     }
@@ -368,16 +413,20 @@ def _print_table(res: dict) -> None:
     def _v(p):
         return "PASS" if p is True else ("FAIL" if p is False else "WAIT")
     print("\n=== Opportunity Engine Accuracy Report ===")
-    for label, row in (
+    rows = [
         ("T1 Known-answer", res["synthetic"]),
         ("T2 Placebo", res["placebo"]),
-        ("T4 Stability WP", res["stability"]["wordpress"]),
-        ("T4 Stability Apify", res["stability"]["apify"]),
-        ("T5 Audit WP", res["audit"]["wordpress"]),
-        ("T5 Audit Apify", res["audit"]["apify"]),
+        ("T4 Stability WP", res["stability"].get("wordpress")),
+        ("T4 Stability Apify", res["stability"].get("apify")),
+        ("T4 Stability Atlass", res["stability"].get("atlassian")),
+        ("T5 Audit WP", res["audit"].get("wordpress")),
+        ("T5 Audit Apify", res["audit"].get("apify")),
+        ("T5 Audit Atlassian", res["audit"].get("atlassian")),
         ("T6 Forecast ledger", res["forecasts"]),
-    ):
-        print(f"  [{_v(row.get('passed')):4s}] {label:20s}  {row.get('summary', '')}")
+    ]
+    for label, row in rows:
+        if row:
+            print(f"  [{_v(row.get('passed')):4s}] {label:20s}  {row.get('summary', '')}")
     if "timetravel" in res:
         tt = res["timetravel"]
         print(f"  [{_v(tt.get('passed')):4s}] {'T3 Time machine':20s}  {tt.get('summary', '')}")

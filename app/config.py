@@ -8,7 +8,7 @@ parameters the calibration loop (backtests + logged outcomes) should refit.
 # --------------------------------------------------------------------------
 # Ingestion
 # --------------------------------------------------------------------------
-DEFAULT_MAX_LISTINGS = {"wordpress": 2000, "apify": 4000}
+DEFAULT_MAX_LISTINGS = {"wordpress": 2000, "apify": 4000, "atlassian": 2000}
 HARD_MAX_LISTINGS = 10000
 
 # --------------------------------------------------------------------------
@@ -17,8 +17,9 @@ HARD_MAX_LISTINGS = 10000
 QUALITY = {
     "wordpress": {"min_rating": 4.3, "min_ratings": 10, "max_days_since_update": 180},
     "apify": {"min_rating": 4.3, "min_ratings": 3},
+    "atlassian": {"min_rating": 4.2, "min_ratings": 5, "max_days_since_update": 365},
 }
-ABANDONED_DAYS = 365          # wordpress: no update in 12 months
+ABANDONED_DAYS = 365          # no update in 12 months
 WEAK_RATING = 3.8             # rated, enough reviews, but below this = weak incumbent
 
 # How much of a listing's demand counts as "displaceable" by a better entrant
@@ -39,6 +40,8 @@ GATES = {
                   "saturated_underserved_share": 0.10, "saturated_min_quality": 2},
     "apify": {"min_listings": 3, "min_demand": 300, "min_momentum": 0.80,
               "saturated_underserved_share": 0.10, "saturated_min_quality": 2},
+    "atlassian": {"min_listings": 3, "min_demand": 200, "min_momentum": 0.80,
+                  "saturated_underserved_share": 0.10, "saturated_min_quality": 2},
 }
 STRICT_PLATFORM_RISK_GATE = False  # if True, HIGH platform risk is a gate, not a penalty
 
@@ -59,6 +62,11 @@ PLATFORM_RISK_KEYWORDS = {
         "MEDIUM": ["instagram", "facebook", "tiktok", "amazon", "twitter", "x.com",
                    "google maps", "google search", "youtube", "threads"],
     },
+    "atlassian": {
+        # Areas Atlassian is absorbing natively (Rovo AI, native Jira Automation).
+        "HIGH": ["rovo", "atlassian intelligence", "jira automation"],
+        "MEDIUM": ["ai agent", "virtual agent", "whiteboard", "compass"],
+    },
 }
 PLATFORM_RISK_PENALTY = {"LOW": 1.0, "MEDIUM": 0.8, "HIGH": 0.6}
 
@@ -71,13 +79,14 @@ BUILDER_BLOCKERS = {
     "wordpress": ["payment gateway", "gateway", "credit card", "pci", "bank", "banking", "hipaa",
                   "kyc", "insurance", "lottery", "casino"],
     "apify": ["kyc", "hipaa", "casino", "lottery"],
+    "atlassian": ["hipaa", "fedramp", "soc 2", "iso 27001", "sap erp", "banking"],
 }
 GATE_FIRST_PARTY_LEADER_SHARE = 0.5   # first-party/official leader holding >= this share -> gate
 
 # --------------------------------------------------------------------------
 # Entrant base rates (the core of the EV). MEASURED, per niche.
 # --------------------------------------------------------------------------
-TRACTION = {"wordpress": 1_000, "apify": 100}   # active installs / monthly users
+TRACTION = {"wordpress": 1_000, "apify": 100, "atlassian": 100}   # active installs / monthly users / company installs
 RECENT_AGE_BUCKETS = [(90, 180), (180, 365), (365, 730)]   # "recent entrant": added 3-24 months ago
 OLD_AGE_BUCKETS = [(730, 1095), (1095, 1460)]               # older cohort used to predict the recent one
 ENTRANT_WINDOW_DAYS = (RECENT_AGE_BUCKETS[0][0], RECENT_AGE_BUCKETS[-1][1])
@@ -93,14 +102,15 @@ BACKTEST_CI = (5, 95)
 # Newcomer odds: entrants by the platform owner, or by an author who already had a listing
 # with >= BACKED_DEMAND before launching, are excluded (they launch into an existing user base).
 PLATFORM_OWNERS = {"wordpress": {"wordpress.org", "automattic", "woocommerce", "wordpress performance team"},
-                   "apify": {"apify"}}
-BACKED_DEMAND = {"wordpress": 10_000, "apify": 1_000}
+                   "apify": {"apify"},
+                   "atlassian": {"atlassian", "atlassian labs"}}
+BACKED_DEMAND = {"wordpress": 10_000, "apify": 1_000, "atlassian": 1_000}
 MIN_OWN_WINNERS_FOR_PAYOFF = 3                  # else payoff falls back to platform-wide winners
 # Closed = enough entrants that an average niche would have produced >= 3 successes
 # (P(0 | Poisson 3) ~ 5%), yet none did.
 CLOSED_NICHE = {"min_expected": 3.0, "max_successes": 0}
 UNTESTED_MAX_ENTRANTS = 5                       # fewer recent entrants than this = untested
-COHORT_DETAIL_SAMPLE = {"apify": 150}           # actor-detail lookups per niche (createdAt)
+COHORT_DETAIL_SAMPLE = {"apify": 150, "atlassian": 60}  # detail/version lookups per niche
 ACTOR_META_TTL_DAYS = 7
 
 # --------------------------------------------------------------------------
@@ -113,6 +123,7 @@ OWNER_RECENT_DAYS = 730
 OWNER_ROADMAP_TERMS = {
     "wordpress": ["mcp", "abilities api", "ai client", "ai provider", "ai experiments"],
     "apify": ["mcp server", "rag web browser", "website content crawler"],
+    "atlassian": ["rovo", "atlassian intelligence", "jira product discovery", "compass"],
 }
 OWNER_HAZARD_DURABILITY = (0.5, 0.75, 1.0)
 
@@ -165,8 +176,18 @@ ECONOMICS = {
             "net_rev_per_user_month_usd": (0.5, 3.0, 10.0),  # after Apify's 20% cut
         },
     },
+    "atlassian": {
+        "unit": "company installs",
+        "shared": {
+            # Fraction of active company installs above Atlassian's free <=10-user tier (ASSUMPTION).
+            # Monthly price per paying 25-seat team is MEASURED per niche from /pricing/cloud/live!
+            # 0% Atlassian revenue share up to $1M lifetime on Runs on Atlassian Forge apps.
+            "paid_site_share": (0.20, 0.35, 0.55),
+            "fallback_price_month_usd": (25.0, 50.0, 120.0),
+        },
+    },
 }
-DEMAND_MEASUREMENT_SPREAD = {"wordpress": (0.95, 1.1, 1.3), "apify": (0.9, 1.0, 1.1)}
+DEMAND_MEASUREMENT_SPREAD = {"wordpress": (0.95, 1.1, 1.3), "apify": (0.9, 1.0, 1.1), "atlassian": (0.95, 1.0, 1.05)}
 MOMENTUM_NOISE_SPREAD = (0.85, 1.0, 1.15)
 MOMENTUM_ELASTICITY = 0.5     # payoff x momentum^this (winners' demand already reflects the past)
 SIMULATIONS = 4000
@@ -184,12 +205,17 @@ KILL_SWITCH = {   # ZERO CASH: every step uses free tools and free channels only
     "apify": ("Publish an MVP Actor fixing the #1 gap from a free Apify account (Apify has no review queue); "
               "announce it only in free places (Apify Discord/forum, Reddit, GitHub README).",
               "Kill if < 20 unique users or < 3 repeat users in 14 days."),
+    "atlassian": ("Build a free Runs-on-Atlassian Forge MVP ($0 hosting, works with Gmail) fixing the #1 review "
+                  "complaint; while Atlassian reviews (10-15 business days), post a free demo + GitHub Pages "
+                  "waitlist in Atlassian Community and r/jira or r/confluence. Flip to Paid only after real teams adopt it.",
+                  "Kill if < 5 company waitlist sign-ups in 14 days (or < 15 free installs in first 30 days live)."),
 }
 # Scientific test loop (Camuffo et al. 2020 Mgmt Sci; 2024 SMJ: RCTs, 875 startups).
 # Each test is a pre-registered card: theory -> hypothesis -> metric -> threshold -> deadline,
 # locked when started. Pass/kill is decided by the pre-registered threshold, never by mood.
 KILL_METRIC = {"wordpress": ("pre-orders (or paid waitlist sign-ups) in 14 days", 3),
-               "apify": ("unique users in 14 days", 20)}
+               "apify": ("unique users in 14 days", 20),
+               "atlassian": ("company waitlist sign-ups in 14 days", 5)}
 TEST_DAYS = 14
 # Bayes: how informative is a 14-day pass about eventual traction? ASSUMPTIONS until you have
 # >= CALIBRATION_MIN_FOLLOWUPS tests with a 6-12-month traction follow-up; then they're refit

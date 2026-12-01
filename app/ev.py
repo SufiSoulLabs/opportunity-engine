@@ -30,13 +30,31 @@ def _lognormal(rng: np.random.Generator, p: tuple[float, float, float], size) ->
     return np.exp(np.log(p50) + sigma * rng.standard_normal(size))
 
 
-def _rev_per_unit(rng, platform: str, S: int) -> tuple[np.ndarray, float]:
+def _rev_per_unit(rng, platform: str, S: int, survivors: list[Niche]) -> tuple[np.ndarray, list[float]]:
     sh = config.ECONOMICS[platform]["shared"]
     if platform == "wordpress":
         conv = _lognormal(rng, sh["paid_conversion"], (S, 1))
         arpu = _lognormal(rng, sh["arpu_year_usd"], (S, 1))
-        return conv * arpu / 12.0, sh["paid_conversion"][1] * sh["arpu_year_usd"][1] / 12.0
-    return _lognormal(rng, sh["net_rev_per_user_month_usd"], (S, 1)), sh["net_rev_per_user_month_usd"][1]
+        p50 = sh["paid_conversion"][1] * sh["arpu_year_usd"][1] / 12.0
+        return conv * arpu / 12.0, [p50] * len(survivors)
+    if platform == "atlassian":
+        paid_share = _lognormal(rng, sh["paid_site_share"], (S, 1))
+        fallback = _lognormal(rng, sh["fallback_price_month_usd"], (S, 1))
+        N = len(survivors)
+        mat = np.zeros((S, N))
+        p50s = []
+        for i, n in enumerate(survivors):
+            mp = n.metrics.get("measured_price_25u")
+            if mp and mp > 0:
+                # Real price measured from Atlassian /pricing/cloud/live (+/-15% team-size spread)
+                mat[:, i] = paid_share[:, 0] * float(mp) * _lognormal(rng, (0.85, 1.0, 1.15), S)
+                p50s.append(sh["paid_site_share"][1] * float(mp))
+            else:
+                mat[:, i] = paid_share[:, 0] * fallback[:, 0]
+                p50s.append(sh["paid_site_share"][1] * sh["fallback_price_month_usd"][1])
+        return mat, p50s
+    p50 = sh["net_rev_per_user_month_usd"][1]
+    return _lognormal(rng, sh["net_rev_per_user_month_usd"], (S, 1)), [p50] * len(survivors)
 
 
 def reservation_value(w: np.ndarray, cost: float, p: np.ndarray | None = None) -> float:
@@ -78,7 +96,7 @@ def simulate(niches: list[Niche], platform: str, plat: dict, seed: int = 7) -> N
     p_ref = plat.get("p_ref", 0.05)
     pooled = np.array(plat.get("winner_demands") or [config.TRACTION[platform]], dtype=float)
 
-    rev, rev_p50 = _rev_per_unit(rng, platform, S)
+    rev, rev_p50s = _rev_per_unit(rng, platform, S, survivors)
     P = np.zeros((S, N))
     PAY = np.zeros((S, N))
     payoff_src = []
@@ -149,9 +167,11 @@ def simulate(niches: list[Niche], platform: str, plat: dict, seed: int = 7) -> N
             "reservation_mrr": float(res_vals[i]),
             "slot_cost_mrr": slot_cost,
             "owner_cut_applied": bool(apply_owner_cut and hazard[i]),
+            "price_measured": bool(n.metrics.get("measured_price_25u")),
+            "measured_price_25u": n.metrics.get("measured_price_25u"),
             "payoff_source": payoff_src[i],
             "top_k_stability": float(topk[i]),
-            "revenue_per_unit_month_p50": rev_p50,
+            "revenue_per_unit_month_p50": rev_p50s[i],
         }
     rank_key = f"mrr_p{config.RANK_BY_PERCENTILE}"
     for r, n in enumerate(sorted(survivors, key=lambda n: -n.ev[rank_key]), start=1):

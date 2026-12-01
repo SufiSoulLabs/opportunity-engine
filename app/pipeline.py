@@ -8,11 +8,11 @@ import uuid
 from typing import Callable, Optional
 
 from . import calibration, cohorts, config, ev, metrics, niches as niche_mod, reviews, store
-from .adapters import apify, wordpress
+from .adapters import apify, atlassian, wordpress
 from .models import Listing, Niche
 from .router import route
 
-ADAPTERS = {"wordpress": wordpress, "apify": apify}
+ADAPTERS = {"wordpress": wordpress, "apify": apify, "atlassian": atlassian}
 TOP_CARDS = 5
 
 
@@ -200,6 +200,18 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
         action = "durability cut (harm measured)" if oe.get("hurts") else "flag only (no proven harm on this platform)"
         progress(f"Platform owner active or on its roadmap in {n_owner} surviving niche(s): {action}")
 
+    if platform == "atlassian" and passed:
+        progress("Measuring real monthly team prices from Atlassian /pricing/cloud/live")
+        paid_keys = [l.id for n in passed for l in sorted(n.listings, key=lambda l: -l.demand)[:3]
+                     if l.extra.get("payment") == "atlassian"]
+        prices = await atlassian.niche_pricing(paid_keys, team_users=25)
+        for n in passed:
+            vals = sorted(prices[l.id] for l in n.listings if l.id in prices)
+            if vals:
+                n.metrics["measured_price_25u"] = vals[len(vals) // 2]
+        n_priced = sum(1 for n in passed if n.metrics.get("measured_price_25u"))
+        progress(f"Measured real 25-seat monthly prices for {n_priced}/{len(passed)} surviving niches")
+
     ev.simulate(ns, platform, plat)
     # Attach baseline ranks + check if T3 validation picked a simpler winner as default
     bs = baseline_scores(passed)
@@ -249,10 +261,10 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
     if bias:
         progress(f"Size bias: corr(log demand, EV) = {bias['corr_log_demand']:.2f}")
 
-    if platform == "wordpress" and top and not skip_reviews:
+    if platform in ("wordpress", "atlassian") and top and not skip_reviews:
         progress("Reading incumbents' recent reviews for the top niches")
         slugs = [l.id for n in top for l in sorted(n.listings, key=lambda l: -l.demand)[:4]]
-        revs = await wordpress.recent_reviews(slugs)
+        revs = await (wordpress.recent_reviews(slugs) if platform == "wordpress" else atlassian.recent_reviews(slugs))
         for n in top:
             mine_for = {l.id: revs.get(l.id, []) for l in sorted(n.listings, key=lambda l: -l.demand)[:4]}
             await asyncio.to_thread(reviews.mine, n, mine_for)

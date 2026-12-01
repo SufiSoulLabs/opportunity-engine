@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlparse
 SUPPORTED = {
     "wordpress": "wordpress.org/plugins (whole directory, /search/<term>/, /tags/<tag>/, /browse/<popular|new|...>/)",
     "apify": "apify.com/store (whole store, ?search=<term>, /categories/<category>)",
+    "atlassian": "marketplace.atlassian.com (all Cloud apps, ?product=jira|confluence, ?query=<term>, /categories/<cat>)",
 }
 
 
@@ -19,7 +20,7 @@ class UnsupportedURL(ValueError):
 @dataclass
 class Target:
     platform: str
-    mode: str            # "all" | "search" | "tag" | "browse" | "category"
+    mode: str            # "all" | "search" | "tag" | "browse" | "category" | "product"
     value: Optional[str]
     label: str
 
@@ -56,6 +57,19 @@ def route(url: str, focus: Optional[str] = None) -> Target:
             cat = m.group(1).replace("-", "_").upper()
             return Target("apify", "category", cat, f"Apify Store · category {cat}")
         return Target("apify", "all", None, "Apify Store (all actors, by popularity)")
+
+    if host == "marketplace.atlassian.com":
+        if focus:
+            return Target("atlassian", "search", focus, f'Atlassian Cloud apps matching "{focus}"')
+        if "query" in qs:
+            return Target("atlassian", "search", qs["query"][0], f'Atlassian Cloud apps matching "{qs["query"][0]}"')
+        if "product" in qs:
+            prod = qs["product"][0].lower()
+            return Target("atlassian", "product", prod, f"Atlassian Marketplace · {prod} Cloud")
+        m = re.match(r"^/categories/([^/]+)", path)
+        if m:
+            return Target("atlassian", "category", m.group(1), f"Atlassian Marketplace · {m.group(1)}")
+        return Target("atlassian", "all", None, "Atlassian Cloud Marketplace (all apps, by installs)")
 
     raise UnsupportedURL(
         "No measured-data adapter for this URL yet. Supported: "
