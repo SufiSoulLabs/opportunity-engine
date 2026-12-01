@@ -149,15 +149,31 @@
         <p class="small" style="margin:4px 0 0"><b>Price Corridor:</b> ${esc(pr.corridor || "")} <b>Paid Anchor:</b> ${esc(pr.paid_anchor || "")}</p>
         <p class="small muted" style="margin:0"><b>Value-Moment Gate:</b> ${esc(pr.upgrade_gate || "")}</p>
       </div>` : "";
+    const rs = (bp && bp.reverse_saas_and_partner) || null;
+    const rsHtml = rs ? `
+      <div class="bp-box">
+        <h4>Reverse-SaaS &amp; Partner Co-Sell Kit <span class="tag tag-high">v8.0 · Paid-First Pull</span></h4>
+        <p class="small" style="margin:0">${esc(rs.odds_note || "")}</p>
+        <p class="small" style="margin:4px 0 0"><b>1. Paid-First Client Pitch (Fixed $${rs.fixed_fee_usd} · 48h custom v1):</b></p>
+        <div class="copy-box" data-copy-src="client">${esc(rs.client_pitch || "")}</div>
+        <div><button type="button" class="btn-ghost" data-copy-box="client">Copy client pitch</button></div>
+        <p class="small" style="margin:4px 0 0"><b>2. Standard IP-Retention Clause:</b></p>
+        <div class="copy-box" data-copy-src="ip">${esc(rs.ip_clause || "")}</div>
+        <div><button type="button" class="btn-ghost" data-copy-box="ip">Copy IP clause</button></div>
+        <p class="small" style="margin:4px 0 0"><b>3. Boutique Partner Co-Sell (${esc(rs.partner_target || "")})</b>${rs.partner_directory_url ? ` · <a href="${esc(rs.partner_directory_url)}" target="_blank" rel="noopener">Open Partner Directory ↗</a>` : ""}:</p>
+        <div class="copy-box" data-copy-src="partner">${esc(rs.partner_pitch || "")}</div>
+        <div><button type="button" class="btn-ghost" data-copy-box="partner">Copy partner email</button></div>
+      </div>` : "";
     return `
       ${moatHtml}
+      ${rsHtml}
       ${actHtml}
       <div class="bp-box">
         <h4>Lead-User Co-Build Pack <span class="tag tag-measured">von Hippel MIT</span></h4>
         <p class="small" style="margin:0">${esc(lu.goal || "")}</p>
         ${targetsHtml}
-        <div class="copy-box">${esc(lu.outreach_template || "")}</div>
-        <div><button type="button" class="btn-ghost" data-copy-outreach>Copy outreach message</button></div>
+        <div class="copy-box" data-copy-src="lead">${esc(lu.outreach_template || "")}</div>
+        <div><button type="button" class="btn-ghost" data-copy-box="lead">Copy outreach message</button></div>
       </div>
       <div class="bp-box">
         <h4>3-Review Cold-Start Cliff Spec <span class="tag tag-assume">TOS-clean · Steam 4.1× prompt</span></h4>
@@ -186,11 +202,14 @@
     let hasBeachhead = false;
 
     const bindCopy = (root) => {
-      root.querySelectorAll("[data-copy-outreach]").forEach((btn) => {
+      root.querySelectorAll("[data-copy-box]").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          const txt = btn.closest(".bp-box").querySelector(".copy-box").textContent;
-          try { await navigator.clipboard.writeText(txt); btn.textContent = "Copied!"; setTimeout(() => { btn.textContent = "Copy outreach message"; }, 1600); }
-          catch (_) { btn.textContent = "Select text above to copy"; }
+          const key = btn.dataset.copyBox;
+          const src = btn.closest(".bp-box").querySelector(`[data-copy-src="${key}"]`);
+          const orig = btn.textContent;
+          if (!src) return;
+          try { await navigator.clipboard.writeText(src.textContent); btn.textContent = "Copied!"; setTimeout(() => { btn.textContent = orig; }, 1600); }
+          catch (_) { btn.textContent = "Select text above"; }
         });
       });
     };

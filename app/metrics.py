@@ -17,7 +17,7 @@ from .models import Listing, Niche
 def classify_listing(l: Listing) -> str:
     q = config.QUALITY[l.platform]
     rated = l.rating is not None and l.num_ratings >= q["min_ratings"]
-    if l.platform in ("wordpress", "atlassian"):
+    if l.platform in ("wordpress", "atlassian", "hubspot"):
         age = days_since(l.last_updated)
         if age is not None and age > config.ABANDONED_DAYS:
             return "abandoned"
@@ -25,7 +25,7 @@ def classify_listing(l: Listing) -> str:
         # legacy Connect incumbents are migration-vulnerable rather than entrenched quality.
         if l.platform == "atlassian" and l.extra.get("connect"):
             return "weak"
-        fresh = age is not None and age <= q["max_days_since_update"]
+        fresh = (age is None and l.platform == "hubspot") or (age is not None and age <= q["max_days_since_update"])
         if rated and l.rating >= q["min_rating"] and fresh:
             return "quality"
     else:  # apify

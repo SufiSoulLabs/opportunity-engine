@@ -8,11 +8,11 @@ import uuid
 from typing import Callable, Optional
 
 from . import calibration, cohorts, config, ev, metrics, niches as niche_mod, reviews, store
-from .adapters import apify, atlassian, wordpress
+from .adapters import apify, atlassian, hubspot, wordpress
 from .models import Listing, Niche
 from .router import route
 
-ADAPTERS = {"wordpress": wordpress, "apify": apify, "atlassian": atlassian}
+ADAPTERS = {"wordpress": wordpress, "apify": apify, "atlassian": atlassian, "hubspot": hubspot}
 TOP_CARDS = 5
 
 

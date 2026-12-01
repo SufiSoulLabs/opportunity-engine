@@ -164,6 +164,52 @@ PERSONA_RULES: dict[str, list[dict]] = {
             ),
         },
     ],
+    "hubspot": [
+        {
+            "id": "revops_crm",
+            "name": "HubSpot RevOps & CRM Admins",
+            "surface": "HubSpot CRM Cards & Workflow Actions",
+            "cross_promo": "Surface companion RevOps utilities inside your CRM Card sidebar & Workflow Action family.",
+            "keywords": (
+                "workflow", "workflows", "dedupe", "duplicate", "clean", "data", "sync", "property",
+                "properties", "custom", "association", "pipeline", "deal", "deals", "import", "export",
+                "sheets", "airtable", "notion", "enrich", "enrichment", "routing", "round robin", "revops",
+            ),
+        },
+        {
+            "id": "sales_outreach",
+            "name": "B2B Sales & Outbound Teams",
+            "surface": "HubSpot Contact/Deal Record & Sequences",
+            "cross_promo": "Cross-link companion sales productivity CRM cards (calling, SMS, WhatsApp, quotes, scheduling).",
+            "keywords": (
+                "sales", "sms", "whatsapp", "call", "calling", "phone", "dialer", "linkedin", "outreach",
+                "sequence", "meeting", "calendar", "booking", "quote", "quotes", "proposal", "esign",
+                "signature", "docusign", "pandadoc", "contract", "video", "loom",
+            ),
+        },
+        {
+            "id": "marketing_attribution",
+            "name": "Marketing Ops & Attribution Leads",
+            "surface": "HubSpot Forms, Lists & Campaigns",
+            "cross_promo": "Bundle lead-capture, webinar, form, and attribution reporting utilities for Marketing Hub teams.",
+            "keywords": (
+                "marketing", "form", "forms", "webinar", "event", "events", "utm", "attribution", "ads",
+                "facebook", "google", "analytics", "report", "reporting", "dashboard", "newsletter",
+                "email", "campaign", "landing", "popup", "survey", "nps", "abm",
+            ),
+        },
+        {
+            "id": "cs_billing_ops",
+            "name": "Finance, Billing & Customer Success Ops",
+            "surface": "HubSpot Service Hub, Tickets & Invoices",
+            "cross_promo": "Link billing/invoice sync and customer onboarding cards right on the Company & Ticket view.",
+            "keywords": (
+                "invoice", "invoices", "billing", "stripe", "quickbooks", "xero", "accounting", "payment",
+                "subscription", "ticket", "support", "helpdesk", "slack", "teams", "onboarding", "portal",
+                "renewal", "churn", "zendesk", "intercom", "jira",
+            ),
+        },
+    ],
 }
 
 _LANE_ORD = {"safe_entry": 0, "early_wave": 1, "caution": 2}

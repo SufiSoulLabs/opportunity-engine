@@ -37,7 +37,7 @@ def _rev_per_unit(rng, platform: str, S: int, survivors: list[Niche]) -> tuple[n
         arpu = _lognormal(rng, sh["arpu_year_usd"], (S, 1))
         p50 = sh["paid_conversion"][1] * sh["arpu_year_usd"][1] / 12.0
         return conv * arpu / 12.0, [p50] * len(survivors)
-    if platform == "atlassian":
+    if platform in ("atlassian", "hubspot"):
         paid_share = _lognormal(rng, sh["paid_site_share"], (S, 1))
         fallback = _lognormal(rng, sh["fallback_price_month_usd"], (S, 1))
         N = len(survivors)

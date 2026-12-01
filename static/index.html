@@ -32,7 +32,7 @@
       <form class="search" id="analyze-form" autocomplete="off">
         <div class="field grow">
           <label for="url-input">Marketplace URL</label>
-          <input id="url-input" name="url" type="text" placeholder="marketplace.atlassian.com  ·  wordpress.org/plugins  ·  apify.com/store" required />
+          <input id="url-input" name="url" type="text" placeholder="marketplace.atlassian.com  ·  ecosystem.hubspot.com/marketplace/apps  ·  wordpress.org/plugins" required />
         </div>
         <div class="field">
           <label for="focus-input">Focus <span class="muted">(optional)</span></label>
@@ -47,8 +47,8 @@
       <div class="examples" id="examples">
         <span class="muted">Try</span>
         <button type="button" class="chip" data-url="https://marketplace.atlassian.com/">marketplace.atlassian.com</button>
+        <button type="button" class="chip" data-url="https://ecosystem.hubspot.com/marketplace/apps">HubSpot (~2.8k apps)</button>
         <button type="button" class="chip" data-url="https://marketplace.atlassian.com/?product=jira">Atlassian · jira</button>
-        <button type="button" class="chip" data-url="https://marketplace.atlassian.com/?product=confluence">Atlassian · confluence</button>
         <button type="button" class="chip" data-url="https://wordpress.org/plugins/">wordpress.org/plugins</button>
         <button type="button" class="chip" data-url="https://apify.com/store">apify.com/store</button>
       </div>
@@ -166,6 +166,7 @@
     <form id="qa-form" class="qa-form" autocomplete="off">
       <select id="qa-platform" name="platform" aria-label="Marketplace">
         <option value="atlassian">Atlassian Cloud</option>
+        <option value="hubspot">HubSpot Marketplace</option>
         <option value="wordpress">WordPress.org</option>
         <option value="apify">Apify Store</option>
       </select>

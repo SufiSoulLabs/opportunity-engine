@@ -252,6 +252,42 @@ def recommend_categories(niche: dict, platform: str) -> dict:
             ),
         }
 
+    if platform == "hubspot":
+        hs_cats = [
+            ("Workflow Automation", ("workflow", "automate", "automation", "sync", "trigger", "action", "routing", "round robin")),
+            ("Data Management", ("data", "dedupe", "duplicate", "clean", "import", "export", "sheets", "airtable", "enrich", "property")),
+            ("Sales Enablement", ("sales", "deal", "pipeline", "quote", "proposal", "esign", "signature", "contract", "sequence", "linkedin")),
+            ("Calling & Messaging", ("sms", "whatsapp", "call", "calling", "phone", "dialer", "slack", "teams", "chat")),
+            ("Analytics & Data", ("analytics", "report", "reporting", "dashboard", "attribution", "utm", "bi", "metrics")),
+            ("Lead Generation", ("lead", "form", "forms", "popup", "webinar", "event", "landing", "booking", "calendar", "meeting")),
+            ("Finance & Accounting", ("invoice", "billing", "stripe", "quickbooks", "xero", "accounting", "payment", "subscription")),
+            ("Customer Service", ("ticket", "support", "helpdesk", "portal", "onboarding", "nps", "survey", "zendesk", "intercom")),
+        ]
+        hay = (label + " " + " ".join(kws) + " " + " ".join(c.get("title", "") for c in comps[:4])).lower()
+        for cat_name, klist in hs_cats:
+            hits = sum(1 for k in klist if k in hay)
+            if hits:
+                scores[cat_name] += hits * 3
+                app_hits[cat_name] += hits
+        if len(scores) < 2:
+            scores["Workflow Automation"] += 2
+            scores["Data Management"] += 1
+        recs = [
+            {"name": cat, "score": int(sc), "app_hits": int(app_hits[cat]), "winner_hits": 0}
+            for cat, sc in scores.most_common(3)
+        ]
+        return {
+            "kind": "categories",
+            "target_min": 2,
+            "target_max": 3,
+            "recommended": recs,
+            "backup": [],
+            "evidence_note": (
+                "HubSpot App Marketplace has only ~2,778 apps serving 300k paying B2B firms (10× less flooded than Shopify). "
+                "Pick 2–3 accurate categories + explicit CRM Card / Workflow Action keywords in your listing."
+            ),
+        }
+
     # Apify: fast taxonomy match (avoids loading 33MB gzip per request)
     hay = (label + " " + " ".join(kws) + " " + " ".join(c.get("title", "") for c in comps[:4])).lower()
     for cat_name, klist in APIFY_CATEGORIES:
@@ -364,6 +400,12 @@ def strategic_moat_signals(niche: dict, platform: str) -> dict:
         else:
             vis_tier = "MIXED"
             vis_note = "Hybrid admin + team exposure — add a shareable board/export/card artifact so teammates see the tool naturally."
+    elif platform == "hubspot":
+        vis_tier = "TEAM-VISIBLE" if (is_mp or any(k in hay for k in ("deal", "sales", "crm", "contact", "pipeline", "whatsapp", "meeting", "quote"))) else "MIXED"
+        vis_note = (
+            "CRM Cards & Deal/Contact sidebar widgets are seen daily by every rep in HubSpot (intra-org R0 > 0) — "
+            "pair with RevOps agency templates for warm multi-account rollouts."
+        )
     elif platform == "wordpress":
         vis_tier = "WP-POLICY-CAP"
         vis_note = (
@@ -401,11 +443,14 @@ def _activation_and_pricing_blueprint(niche: dict, platform: str) -> dict:
         paid_tier = f"${anchor_paid}/mo (~${annual_mo}/mo billed annually — 2 months free default) for 25-seat teams (~45% of incumbent median)."
     else:
         corridor_txt = "No live 25-seat price corridor measured yet — anchor below top incumbent's Pro tier."
-        paid_tier = "$19–$39/mo predictable flat tier (annual default: 2 months free) once your Free Beachhead crosses 100+ installs."
+        paid_tier = "$29–$49/mo predictable flat tier (annual default: 2 months free; bill via Paddle / Dodo Payments MoR) once your Free Beachhead crosses 100+ installs."
 
     if platform == "atlassian":
         gate = "Free up to 10 Jira users (or 1 active board); paid tier unlocks >10 users, multi-board rollups & CSV/PDF export."
         step2 = f"Auto-read the user's current Jira sprint/project on first open (ZERO blank screen — render real {primary_kw} data in <10 seconds)."
+    elif platform == "hubspot":
+        gate = "Free starter tier (up to 100 records/mo or 1 workflow); paid tier via Paddle/Dodo Payments unlocks unlimited records, multi-pipeline sync & agency multi-portal billing."
+        step2 = f"Auto-connect via 1-click OAuth and render real {primary_kw} insight right inside the HubSpot CRM Card in <30 seconds (ZERO blank screen)."
     elif platform == "wordpress":
         gate = "100% Free core plugin on WP.org; Pro unlocks automation rules, multi-site/agency presets, or scheduled exports."
         step2 = f"Pre-load 1 working {primary_kw} preset on activation so the user sees a live preview in <60 seconds without reading docs."
@@ -492,7 +537,12 @@ def cold_start_blueprint(niche: dict, platform: str, deepdive: Optional[dict] = 
             else f"the {top_theme} workaround around {clean_leader}"
         )
     )
-    platform_noun = {"atlassian": "Atlassian Forge app", "wordpress": "WordPress plugin", "apify": "Apify Actor"}.get(platform, "tool")
+    platform_noun = {
+        "atlassian": "Atlassian Forge app",
+        "hubspot": "HubSpot CRM Card / Workflow app",
+        "wordpress": "WordPress plugin",
+        "apify": "Apify Actor",
+    }.get(platform, "tool")
     outreach_template = (
         f"Hi [Name] — I saw your note about \"{hook_ref}\". "
         f"I built a tiny 1-click {platform_noun} that fixes just that exact {primary_kw} pain (free starter tier, zero bloat — 30-sec GIF: [link]). "
@@ -505,6 +555,13 @@ def cold_start_blueprint(niche: dict, platform: str, deepdive: Optional[dict] = 
             "In Forge UI: track core_action_ok in Forge Storage per user. After 3 successful runs across ≥2 separate days, "
             "show a single subtle inline card: 'Saved you time? An honest review on Marketplace helps a solo dev keep this free tier alive' "
             "+ 'Report a bug directly'. Permanent dismiss on click; zero incentives; zero rating-gating."
+        )
+    elif platform == "hubspot":
+        cliff_stat = "On HubSpot's ~2,778-app store, crossing 3–5 verified customer reviews separates trusted RevOps picks from unknown listings."
+        prompt_trigger = (
+            "In HubSpot App Settings / CRM Card: after 3 successful workflow runs across ≥2 days, show one subtle dismissable banner: "
+            "'Saving your RevOps team time? Leave an honest review on HubSpot Marketplace or email the founder directly for a 24h fix.' "
+            "Zero incentives; zero rating-gating."
         )
     elif platform == "wordpress":
         cliff_stat = "0.55% (<3 reviews) → 12.53% (≥3 reviews) on 17,186 WordPress indie newcomers (bidirectional — causally nudgeable via timing)."
@@ -520,6 +577,41 @@ def cold_start_blueprint(niche: dict, platform: str, deepdive: Optional[dict] = 
             "'Found this useful? Leave an honest review or open an issue for a 24h fix' line after successful runs."
         )
 
+    # v8.0 Paid-First Reverse-SaaS & Boutique Partner Co-Sell Kit (Tweak #1 + Tweak #2)
+    m = niche.get("metrics") or {}
+    p_med = float(m.get("measured_price_25u") or 60.0)
+    fixed_fee = 750 if p_med >= 60 else 500
+    partner_meta = {
+        "atlassian": ("Silver/Gold Atlassian Solution Partners (3–25 person Jira agencies)", "https://partnerdirectory.atlassian.com/"),
+        "hubspot": ("Boutique HubSpot RevOps & Solutions Partners", "https://ecosystem.hubspot.com/marketplace/solutions"),
+        "wordpress": ("WordPress / WooCommerce Maintenance Agencies", "https://jobs.wordpress.net/"),
+        "apify": ("B2B Automation / Clay / Make / n8n Agencies", "https://community.apify.com/"),
+    }.get(platform, ("Boutique Implementation Agencies", ""))
+    plat_display = {"atlassian": "Atlassian", "hubspot": "HubSpot", "wordpress": "WordPress", "apify": "Apify"}.get(platform, platform.title())
+    reverse_saas_kit = {
+        "odds_note": "Flips cold ~12% store speculation into ~65–80% 90-day cash odds: get paid $500–$1.5k to build v1 for Client #1, retain generic IP, then publish warm with 3 real reviews.",
+        "fixed_fee_usd": fixed_fee,
+        "client_pitch": (
+            f"Hi [Name] — saw your post about {primary_kw} in {plat_display}. "
+            f"I build lightweight custom {platform_noun}s and can ship a working fix tailored to your workspace in 48 hours for a flat ${fixed_fee} "
+            f"(100% refundable if it doesn't solve the workflow). Because I'd like to keep rights to publish a generic version later, "
+            f"you also get a free lifetime license and priority fixes. Want a quick 30-second mockup of how it'd look?"
+        ),
+        "ip_clause": (
+            "IP & Lifetime License Clause: Client receives a perpetual, royalty-free internal license for the delivered tool plus 60 days of priority bugfixes. "
+            "Developer retains ownership of the underlying generic codebase (excluding any Client confidential data, branding, or business logic) "
+            "and may package and distribute a generalized version on public app marketplaces."
+        ),
+        "partner_target": partner_meta[0],
+        "partner_directory_url": partner_meta[1],
+        "partner_pitch": (
+            f"Hi [Founder] — I specialize in building fast, focused {platform_noun}s (currently focused on {label} where bloated suites like {clean_leader} frustrate small teams). "
+            f"If your clients ever ask for a lightweight {primary_kw} utility that native tools don't cover, I'd love to be your 48-hour micro-app concierge: "
+            f"your agency gets free unlimited NFR/demo licenses, 25% referral rev-share on paid installs, and 48h turnaround so you look like a hero. "
+            f"Open to seeing a 30-second GIF of what I just built?"
+        ),
+    }
+
     return {
         "lead_user_method": {
             "science": "MIT Lead-User Method (von Hippel, Management Science 1986–2002)",
@@ -533,6 +625,7 @@ def cold_start_blueprint(niche: dict, platform: str, deepdive: Optional[dict] = 
             "outreach_template": outreach_template,
             "open_queries": open_queries[:4],
         },
+        "reverse_saas_and_partner": reverse_saas_kit,
         "review_cliff_spec": {
             "science": "Cold-Start Social Proof (Chevalier & Mayzlin 2006; Steam 2019 in-app prompt RCT: 4.1× review lift, arXiv:2611.02623v1)",
             "measured_cliff": cliff_stat,

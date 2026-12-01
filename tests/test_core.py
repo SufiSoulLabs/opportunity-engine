@@ -1360,3 +1360,63 @@ def test_v70_api_allocator_and_launch_recs(tmp_db):
     assert pa.status_code == 200 and pa.json()["recommendation"] == "EXPLOIT"
 
 
+def test_v80_hubspot_router_and_compact_parser():
+    from app.router import route
+    from app.adapters import hubspot
+
+    t1 = route("https://ecosystem.hubspot.com/marketplace/apps")
+    assert t1.platform == "hubspot" and t1.mode == "all"
+    t2 = route("https://ecosystem.hubspot.com/marketplace/apps", focus="dedupe")
+    assert t2.platform == "hubspot" and t2.mode == "search" and t2.value == "dedupe"
+
+    sample_card = {
+        "listingId": 30052541,
+        "listingName": "Dedupely — Contact Deduplication",
+        "providerName": "Dedupely",
+        "companyName": "Dedupely",
+        "description": "Find and merge duplicate contacts and deals in HubSpot CRM.",
+        "slug": "dedupely",
+        "installCount": 1420,
+        "products": [{"builtByHubSpot": False, "certified": True, "workflowActions": [{"name": "Merge duplicates"}], "productFeatures": ["CRM"]}],
+        "reviewSummary": {"overallRating": 4.7, "reviewCount": 24},
+    }
+    row = hubspot._compact(sample_card)
+    ls = hubspot._to_listing(row)
+    assert ls.platform == "hubspot" and ls.id == "dedupely"
+    assert ls.demand == 1420.0 and ls.rating == 4.7 and ls.num_ratings == 24
+    assert ls.extra["builtByHubSpot"] is False
+
+
+def test_v80_hubspot_personas_and_categories():
+    from app import launch_optimizer, portfolio
+    run = {
+        "platform": "hubspot",
+        "ranked": [
+            _v60_sample_niche("dedupe · duplicate · clean", lane="safe_entry", build="FAST", mrr=2800.0, rank=1),
+            _v60_sample_niche("workflow · routing · round robin", lane="safe_entry", build="FAST", mrr=3600.0, rank=2),
+        ],
+    }
+    suites = portfolio.build_suites(run, tests=[])
+    assert suites["suites"] and suites["suites"][0]["id"] == "revops_crm"
+
+    rec = launch_optimizer.recommend_categories(run["ranked"][0], "hubspot")
+    assert rec["target_min"] == 2 and len(rec["recommended"]) >= 2
+
+
+def test_v80_reverse_saas_and_partner_kit():
+    from app import launch_optimizer
+    n = _v60_sample_niche("time tracking · resource · capacity")
+    n["metrics"]["measured_price_25u"] = 90.0
+    bp = launch_optimizer.cold_start_blueprint(n, "atlassian")
+    rs = bp["reverse_saas_and_partner"]
+    assert rs["fixed_fee_usd"] == 750
+    assert "48 hours" in rs["client_pitch"]
+    assert "IP & Lifetime License Clause" in rs["ip_clause"]
+    assert "partnerdirectory.atlassian.com" in rs["partner_directory_url"]
+    assert "48-hour micro-app concierge" in rs["partner_pitch"]
+
+    bp_hs = launch_optimizer.cold_start_blueprint(n, "hubspot")
+    assert "ecosystem.hubspot.com/marketplace/solutions" in bp_hs["reverse_saas_and_partner"]["partner_directory_url"]
+
+
+

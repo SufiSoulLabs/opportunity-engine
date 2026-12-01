@@ -17,7 +17,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from . import clock, config, store
-from .adapters import apify, atlassian, wordpress
+from .adapters import apify, atlassian, hubspot, wordpress
 from .models import Listing, Niche
 from .niches import NicheModel
 
@@ -189,6 +189,9 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
     elif platform == "atlassian":
         raw = await atlassian.full_marketplace(progress)
         crawl = dict(atlassian.CRAWL_STATS)
+    elif platform == "hubspot":
+        raw = await hubspot.full_marketplace(progress)
+        crawl = dict(hubspot.CRAWL_STATS)
     else:
         raw = await apify.full_store(progress)
         crawl = dict(apify.CRAWL_STATS)
@@ -223,11 +226,13 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
 
     def _is_owner(l: Listing) -> bool:
         return ((l.author or "").strip().lower() in owners
-                or (platform == "apify" and l.extra.get("username") in owners))
+                or (platform == "apify" and l.extra.get("username") in owners)
+                or (platform == "hubspot" and bool(l.extra.get("builtByHubSpot"))))
 
     owner_ls = {nid: [l for l in mem.values() if _is_owner(l)] for nid, mem in members.items()}
-    if platform in ("apify", "atlassian"):
-        fetch_meta = apify.actor_details if platform == "apify" else atlassian.version_dates
+    _meta_fetchers = {"apify": apify.actor_details, "atlassian": atlassian.version_dates, "hubspot": hubspot.listing_dates}
+    if platform in _meta_fetchers:
+        fetch_meta = _meta_fetchers[platform]
         ometa = await fetch_meta([l.id for ls in owner_ls.values() for l in ls], progress)
         for ls in owner_ls.values():
             for l in ls:
@@ -235,8 +240,8 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
 
     sampled_from: dict[int, int] = {}
     weight: dict[str, float] = {}   # inverse sampling probability, so forced top-10 can't inflate odds
-    if platform in ("apify", "atlassian"):
-        fetch_meta = apify.actor_details if platform == "apify" else atlassian.version_dates
+    if platform in _meta_fetchers:
+        fetch_meta = _meta_fetchers[platform]
         rng = random.Random(0)
         want: list[str] = []
         for nid, mem in members.items():

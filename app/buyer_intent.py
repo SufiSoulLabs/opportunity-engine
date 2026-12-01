@@ -132,7 +132,7 @@ async def expand_buyer_queries(seed: str, platform: str, leader_titles: list[str
     if not clean_seed:
         return []
     # Strip existing platform words so we never emit "jira jira ..." or "... for jira" twice
-    base_seed = re.sub(r"\b(jira|confluence|atlassian|wordpress|wp|apify|for\s+jira|for\s+confluence)\b", " ", clean_seed, flags=re.I)
+    base_seed = re.sub(r"\b(jira|confluence|atlassian|wordpress|wp|apify|hubspot|for\s+jira|for\s+confluence|for\s+hubspot)\b", " ", clean_seed, flags=re.I)
     base_seed = re.sub(r"\s+", " ", base_seed).strip() or clean_seed
     leaders = [_clean_leader_name(t) for t in (leader_titles or [])[:3]]
     leaders = [l for l in leaders if l]
@@ -141,6 +141,10 @@ async def expand_buyer_queries(seed: str, platform: str, leader_titles: list[str
         seeds = [f"jira {base_seed} ", f"jira {base_seed} app ", f"jira {base_seed} plugin "]
         if leaders:
             seeds.append(f"{leaders[0]} alternative ")
+    elif platform == "hubspot":
+        seeds = [f"hubspot {base_seed} ", f"hubspot {base_seed} integration ", f"hubspot {base_seed} app "]
+        if leaders:
+            seeds.append(f"{leaders[0]} hubspot alternative ")
     elif platform == "wordpress":
         seeds = [f"wordpress {base_seed} plugin ", f"wordpress {base_seed} "]
         if leaders:
@@ -153,6 +157,11 @@ async def expand_buyer_queries(seed: str, platform: str, leader_titles: list[str
     if platform == "atlassian":
         deterministic.append(f"jira {base_seed}")
         deterministic.append(f"{base_seed} for jira")
+        for l in leaders[:2]:
+            deterministic.append(f"{l} alternative")
+    elif platform == "hubspot":
+        deterministic.append(f"hubspot {base_seed}")
+        deterministic.append(f"hubspot {base_seed} integration")
         for l in leaders[:2]:
             deterministic.append(f"{l} alternative")
     elif platform == "wordpress":
@@ -363,6 +372,27 @@ async def audit_live_supply(query: str, platform: str, client: httpx.AsyncClient
                         "demand": users,
                         "weak": weak,
                     })
+        elif platform == "hubspot":
+            from .adapters import hubspot as hs_mod
+            all_hs = await hs_mod.full_marketplace(lambda _: None)
+            qtoks = _query_tokens(query)
+            scored = []
+            for l in all_hs:
+                tl = l.text.lower()
+                hits = sum(1 for t in qtoks if t in tl)
+                if qtoks and hits >= max(1, len(qtoks) - 1):
+                    scored.append((hits, l.demand, l))
+            scored.sort(key=lambda x: (-x[0], -x[1]))
+            total = len(scored)
+            for _, _, l in scored[:10]:
+                weak = bool((l.rating is not None and l.rating < 3.8) or l.num_ratings < 5 or l.demand < 100)
+                items.append({
+                    "title": l.title,
+                    "url": l.url,
+                    "rating": round(float(l.rating), 2) if l.rating is not None else None,
+                    "demand": int(l.demand),
+                    "weak": weak,
+                })
     except Exception:
         pass
     finally:
@@ -717,8 +747,8 @@ async def audit_query_standalone(query: str, platform: str) -> dict:
     q = re.sub(r"\s+", " ", (query or "").strip())
     if not q:
         raise ValueError("Enter a buyer search query first.")
-    if platform not in ("atlassian", "wordpress", "apify"):
-        raise ValueError("Platform must be atlassian, wordpress, or apify.")
+    if platform not in ("atlassian", "wordpress", "apify", "hubspot"):
+        raise ValueError("Platform must be atlassian, hubspot, wordpress, or apify.")
 
     core_toks = [w for w in re.findall(r"[a-zA-Z0-9]+", q.lower()) if w in _query_tokens(q)]
     pain_kws = [" ".join(core_toks[:2])] if len(core_toks) >= 2 else (core_toks[:1] or [q])

@@ -19,6 +19,7 @@ _TRACTION_TARGET = {
     "atlassian": 100.0,
     "wordpress": 1000.0,
     "apify": 100.0,
+    "hubspot": 100.0,
 }
 
 

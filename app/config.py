@@ -8,7 +8,7 @@ parameters the calibration loop (backtests + logged outcomes) should refit.
 # --------------------------------------------------------------------------
 # Ingestion
 # --------------------------------------------------------------------------
-DEFAULT_MAX_LISTINGS = {"wordpress": 2000, "apify": 4000, "atlassian": 2000}
+DEFAULT_MAX_LISTINGS = {"wordpress": 2000, "apify": 4000, "atlassian": 2000, "hubspot": 2800}
 HARD_MAX_LISTINGS = 10000
 
 # --------------------------------------------------------------------------
@@ -18,6 +18,7 @@ QUALITY = {
     "wordpress": {"min_rating": 4.3, "min_ratings": 10, "max_days_since_update": 180},
     "apify": {"min_rating": 4.3, "min_ratings": 3},
     "atlassian": {"min_rating": 4.2, "min_ratings": 5, "max_days_since_update": 365},
+    "hubspot": {"min_rating": 4.2, "min_ratings": 5, "max_days_since_update": 365},
 }
 ABANDONED_DAYS = 365          # no update in 12 months
 WEAK_RATING = 3.8             # rated, enough reviews, but below this = weak incumbent
@@ -42,6 +43,8 @@ GATES = {
               "saturated_underserved_share": 0.10, "saturated_min_quality": 2},
     "atlassian": {"min_listings": 3, "min_demand": 200, "min_momentum": 0.80,
                   "saturated_underserved_share": 0.10, "saturated_min_quality": 2},
+    "hubspot": {"min_listings": 3, "min_demand": 200, "min_momentum": 0.80,
+                "saturated_underserved_share": 0.10, "saturated_min_quality": 2},
 }
 STRICT_PLATFORM_RISK_GATE = False  # if True, HIGH platform risk is a gate, not a penalty
 
@@ -67,6 +70,11 @@ PLATFORM_RISK_KEYWORDS = {
         "HIGH": ["rovo", "atlassian intelligence", "jira automation"],
         "MEDIUM": ["ai agent", "virtual agent", "whiteboard", "compass"],
     },
+    "hubspot": {
+        # Areas HubSpot is absorbing natively (Breeze AI, native Data Sync, native Payments).
+        "HIGH": ["breeze", "hubspot payments", "data sync by hubspot"],
+        "MEDIUM": ["ai agent", "copilot", "enrichment", "chatspot"],
+    },
 }
 PLATFORM_RISK_PENALTY = {"LOW": 1.0, "MEDIUM": 0.8, "HIGH": 0.6}
 
@@ -80,13 +88,14 @@ BUILDER_BLOCKERS = {
                   "kyc", "insurance", "lottery", "casino"],
     "apify": ["kyc", "hipaa", "casino", "lottery"],
     "atlassian": ["hipaa", "fedramp", "soc 2", "iso 27001", "sap erp", "banking"],
+    "hubspot": ["hipaa", "fedramp", "soc 2", "banking", "erp", "telephony carrier"],
 }
 GATE_FIRST_PARTY_LEADER_SHARE = 0.5   # first-party/official leader holding >= this share -> gate
 
 # --------------------------------------------------------------------------
 # Entrant base rates (the core of the EV). MEASURED, per niche.
 # --------------------------------------------------------------------------
-TRACTION = {"wordpress": 1_000, "apify": 100, "atlassian": 100}   # active installs / monthly users / company installs
+TRACTION = {"wordpress": 1_000, "apify": 100, "atlassian": 100, "hubspot": 100}   # active installs / monthly users / company installs
 RECENT_AGE_BUCKETS = [(90, 180), (180, 365), (365, 730)]   # "recent entrant": added 3-24 months ago
 OLD_AGE_BUCKETS = [(730, 1095), (1095, 1460)]               # older cohort used to predict the recent one
 ENTRANT_WINDOW_DAYS = (RECENT_AGE_BUCKETS[0][0], RECENT_AGE_BUCKETS[-1][1])
@@ -103,14 +112,15 @@ BACKTEST_CI = (5, 95)
 # with >= BACKED_DEMAND before launching, are excluded (they launch into an existing user base).
 PLATFORM_OWNERS = {"wordpress": {"wordpress.org", "automattic", "woocommerce", "wordpress performance team"},
                    "apify": {"apify"},
-                   "atlassian": {"atlassian", "atlassian labs"}}
-BACKED_DEMAND = {"wordpress": 10_000, "apify": 1_000, "atlassian": 1_000}
+                   "atlassian": {"atlassian", "atlassian labs"},
+                   "hubspot": {"hubspot", "hubspot, inc.", "hubspot labs"}}
+BACKED_DEMAND = {"wordpress": 10_000, "apify": 1_000, "atlassian": 1_000, "hubspot": 1_000}
 MIN_OWN_WINNERS_FOR_PAYOFF = 3                  # else payoff falls back to platform-wide winners
 # Closed = enough entrants that an average niche would have produced >= 3 successes
 # (P(0 | Poisson 3) ~ 5%), yet none did.
 CLOSED_NICHE = {"min_expected": 3.0, "max_successes": 0}
 UNTESTED_MAX_ENTRANTS = 5                       # fewer recent entrants than this = untested
-COHORT_DETAIL_SAMPLE = {"apify": 150, "atlassian": 60}  # detail/version lookups per niche
+COHORT_DETAIL_SAMPLE = {"apify": 150, "atlassian": 60, "hubspot": 50}  # detail/version lookups per niche
 ACTOR_META_TTL_DAYS = 7
 
 # --------------------------------------------------------------------------
@@ -124,6 +134,7 @@ OWNER_ROADMAP_TERMS = {
     "wordpress": ["mcp", "abilities api", "ai client", "ai provider", "ai experiments"],
     "apify": ["mcp server", "rag web browser", "website content crawler"],
     "atlassian": ["rovo", "atlassian intelligence", "jira product discovery", "compass"],
+    "hubspot": ["breeze", "breeze intelligence", "hubspot data sync", "commerce hub"],
 }
 OWNER_HAZARD_DURABILITY = (0.5, 0.75, 1.0)
 
@@ -186,8 +197,17 @@ ECONOMICS = {
             "fallback_price_month_usd": (25.0, 50.0, 120.0),
         },
     },
+    "hubspot": {
+        "unit": "company installs",
+        "shared": {
+            # HubSpot does not take rev share on external MoR billing (use Paddle / Dodo Payments / LemonSqueezy ~5%).
+            "paid_site_share": (0.15, 0.30, 0.50),
+            "fallback_price_month_usd": (29.0, 59.0, 149.0),
+        },
+    },
 }
-DEMAND_MEASUREMENT_SPREAD = {"wordpress": (0.95, 1.1, 1.3), "apify": (0.9, 1.0, 1.1), "atlassian": (0.95, 1.0, 1.05)}
+DEMAND_MEASUREMENT_SPREAD = {"wordpress": (0.95, 1.1, 1.3), "apify": (0.9, 1.0, 1.1),
+                             "atlassian": (0.95, 1.0, 1.05), "hubspot": (0.95, 1.0, 1.05)}
 MOMENTUM_NOISE_SPREAD = (0.85, 1.0, 1.15)
 MOMENTUM_ELASTICITY = 0.5     # payoff x momentum^this (winners' demand already reflects the past)
 SIMULATIONS = 4000
@@ -209,13 +229,17 @@ KILL_SWITCH = {   # ZERO CASH + BEHAVIORAL (Rule 6: count real installs/usage, n
                   "complaint; share a direct Forge install link + 2-min demo video in Atlassian Community and r/jira "
                   "or r/confluence while Marketplace review runs (10–15 business days). Flip to Paid after real teams use it.",
                   "Kill if < 5 real company installs / active trials in 14 days live (or < 15 free installs in 30 days)."),
+    "hubspot": ("Build a 1–2 day OAuth HubSpot CRM Card / Workflow Action MVP (free starter tier; use Paddle/Dodo Payments "
+                "for paid tier); pitch 10 RevOps agencies + post 30s GIF in HubSpot Community & r/hubspot.",
+                "Kill if < 5 real company installs or < 1 paid/agency pilot within 14 days."),
 }
 # Scientific test loop (Camuffo et al. 2020 Mgmt Sci; 2024 SMJ: RCTs, 875 startups).
 # Each test is a pre-registered card: theory -> hypothesis -> metric -> threshold -> deadline,
 # locked when started. Pass/kill is decided by the pre-registered threshold, never by mood.
 KILL_METRIC = {"wordpress": ("real installs or active trials in 14 days", 15),
                "apify": ("unique active users in 14 days", 20),
-               "atlassian": ("real company installs or active trials in 14 days", 5)}
+               "atlassian": ("real company installs or active trials in 14 days", 5),
+               "hubspot": ("real company installs or agency pilots in 14 days", 5)}
 TEST_DAYS = 14
 # Bayes: how informative is a 14-day pass about eventual traction? ASSUMPTIONS until you have
 # >= CALIBRATION_MIN_FOLLOWUPS tests with a 6-12-month traction follow-up; then they're refit
@@ -277,12 +301,14 @@ HOST_ABSORPTION_TERMS = {            # Phase 2.8: host plugin/platform feature a
     "wordpress": ["elementor", "woocommerce", "acf", "advanced custom fields", "gutenberg", "divi", "beaver builder"],
     "apify": ["browser", "playwright", "puppeteer", "crawlee"],
     "atlassian": ["rovo", "jira automation", "whiteboard", "whiteboards", "jira forms", "atlassian goals"],
+    "hubspot": ["breeze", "hubspot data sync", "hubspot payments", "commerce hub"],
 }
 CALIBRATION_MIN_GAIN = 0.005         # Phase 3.5: Brier AND Log-Loss must beat naive by >= this to claim "Calibrated"
 TEST_MIN_SAMPLE = {                  # Phase 5.3: pre-registered minimum sample -> below this = "inconclusive"
     "wordpress": ("targeted demo/download views", 150),
     "apify": ("store page views or community clicks", 50),
     "atlassian": ("targeted demo views or community replies", 50),
+    "hubspot": ("targeted demo views or RevOps agency replies", 40),
 }
 
 # --------------------------------------------------------------------------

@@ -10,6 +10,7 @@ SUPPORTED = {
     "wordpress": "wordpress.org/plugins (whole directory, /search/<term>/, /tags/<tag>/, /browse/<popular|new|...>/)",
     "apify": "apify.com/store (whole store, ?search=<term>, /categories/<category>)",
     "atlassian": "marketplace.atlassian.com (all Cloud apps, ?product=jira|confluence, ?query=<term>, /categories/<cat>)",
+    "hubspot": "ecosystem.hubspot.com/marketplace/apps (all ~2,778 B2B apps, ?query=<term>, /categories/<cat>)",
 }
 
 
@@ -70,6 +71,16 @@ def route(url: str, focus: Optional[str] = None) -> Target:
         if m:
             return Target("atlassian", "category", m.group(1), f"Atlassian Marketplace · {m.group(1)}")
         return Target("atlassian", "all", None, "Atlassian Cloud Marketplace (all apps, by installs)")
+
+    if host in ("ecosystem.hubspot.com", "app.hubspot.com", "hubspot.com") and ("marketplace" in path or host == "ecosystem.hubspot.com"):
+        if focus:
+            return Target("hubspot", "search", focus, f'HubSpot Marketplace apps matching "{focus}"')
+        if "query" in qs:
+            return Target("hubspot", "search", qs["query"][0], f'HubSpot Marketplace apps matching "{qs["query"][0]}"')
+        m = re.match(r"^/marketplace/apps/(?:categories/)?([a-z0-9_-]+)$", path)
+        if m and m.group(1) not in ("all", "explore"):
+            return Target("hubspot", "category", m.group(1), f"HubSpot Marketplace · {m.group(1)}")
+        return Target("hubspot", "all", None, "HubSpot App Marketplace (all ~2,778 B2B apps)")
 
     raise UnsupportedURL(
         "No measured-data adapter for this URL yet. Supported: "
