@@ -1,24 +1,24 @@
-# Opportunity Engine
+# Opportunity Engine (`v10.1` — Red-Team Hardened)
 
-Paste a marketplace URL. The engine pulls **every listing in scope** and groups the listings into niches. It kills any niche that fails a hard gate. It then ranks the rest by **expected MRR = measured odds that a newcomer breaks through × what recent winners there actually reached**, using the P25 (a conservative low-end case) of a Monte Carlo simulation. Each top niche gets:
+> **Start here for the full strategy, empirical findings, red-team lessons, and next-iteration playbook:** read **[`HANDBOOK.md`](./HANDBOOK.md)**.
 
-- its entrant track record and the recent winners to copy
-- the incumbents' complaint themes
-- a wedge
-- a 14-day validation test with a kill criterion set in advance
+Opportunity Engine combines two strictly isolated layers to maximize a solo builder's odds of reaching recurring B2B cash flow (`$2k–$5k+/mo` with `₹0` upfront):
+
+1. **Zero-Mirage Cross-CRM Arbitrage & Wounded Incumbents Radar (`v9–v10.1`):** Cross-references **HubSpot (`2,777` apps + exact live company installs + exact `pricingPlans` dollar tiers)** against **100% of Zoho CRM (`1,255` extensions, India-native payouts)**, **Pipedrive (`546` apps)**, **567 official Pipedrive KB docs** (catching Native-Feature Mirages automatically), and **live Zoho Community buyer-pain threads** — stripping out `FREE ONLY` loss-leaders, multi-app credit bundles, Pipedrive SDK gaps, and one-time churn traps.
+2. **Single-Store Bayesian EV & Scientific Validation Engine (`v1–v8`):** Paste a marketplace URL (**HubSpot**, **Atlassian Cloud**, **WordPress**, or **Apify**). Every listing is pulled, clustered into niches, hard-gated, and ranked by **conservative P25 expected MRR = measured newcomer breakout odds × displaced winner demand**, backed by a 6-test accuracy battery (`T1–T6`), **Persona Mini-Suites**, **Launch & Cold-Start Auditor**, **Reverse-SaaS & Partner Co-Sell Kit**, **hash-locked 14-day tests**, and a **Thompson Sampling** Exploit-vs-Explore sprint allocator.
 
 No LLM produces a score. If an LLM is enabled, it only reads review text.
 
-## Run
+## Quickstart
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/uvicorn app.main:app --port 8000       # UI at http://localhost:8000
-.venv/bin/python -m app.cli https://wordpress.org/plugins/ --json out.json   # headless
-.venv/bin/python -m pytest -q tests
+.venv/bin/pytest -q                              # 81/81 unit & API tests
+.venv/bin/python -m app.cli https://ecosystem.hubspot.com/marketplace/apps --json out.json
 ```
 
-The first run per platform crawls the full catalogue (wordpress.org ~80k plugins, ~2 min; Apify ~122k actors + creation dates, ~7 min; Atlassian Cloud ~7,870 apps + true launch dates, ~6 min). Crawls are cached for 7 days in `data/`.
+All marketplace crawls (`HubSpot`, `Zoho CRM`, `Pipedrive`, `Pipedrive KB`, `Atlassian Cloud`) are cached locally in `data/` (git-ignored). HubSpot exact `pricingPlans` are cached 30 days.
 
 Optional: `export GEMINI_API_KEY=...` turns on LLM grouping of negative reviews into specific unmet needs.
 
