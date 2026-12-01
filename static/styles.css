@@ -306,8 +306,32 @@ table.data tr:hover td { background: var(--paper); }
 .alloc-form input { font: 13px var(--sans); padding: 6px 9px; border: 1px solid var(--rule); border-radius: 8px; background: #fff; color: var(--ink); width: 105px; }
 .alloc-form input[data-al-name] { width: 185px; }
 
+.arb-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.arb-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.arb-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.arb-cards { display: grid; gap: 12px; }
+.arb-card { background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; padding: 14px 16px; display: grid; gap: 10px; }
+.arb-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.arb-head h4 { margin: 0; font: 600 15.5px/1.3 var(--sans); color: var(--ink); }
+.arb-rank { font: 600 13px var(--mono); color: var(--ink-3); }
+.arb-hs-big { text-align: right; display: flex; flex-direction: column; align-items: flex-end; line-height: 1.15; }
+.arb-hs-big b { font: 600 18px var(--mono); color: var(--ink); }
+.arb-hs-big span { font: 500 11px var(--sans); color: var(--ink-3); }
+.arb-grid { display: grid; grid-template-columns: 1fr 1.15fr; gap: 10px; }
+.arb-twins { display: grid; gap: 8px; }
+.arb-store { background: var(--card); border: 1px solid var(--rule); border-radius: 9px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.arb-store.is-open { border-left: 3px solid var(--green); }
+.arb-store-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.arb-list { list-style: none; padding: 0; margin: 2px 0 0; display: grid; gap: 3px; font-size: 12.5px; color: var(--ink-2); }
+.arb-list a { color: var(--ink); font-weight: 500; text-decoration: none; }
+.arb-list a:hover { text-decoration: underline; }
+.arb-empty { margin: 2px 0 0; color: var(--green); }
+.arb-pitch { background: var(--card); border: 1px solid var(--rule); border-radius: 9px; padding: 8px 12px; }
+.arb-pitch summary { cursor: pointer; font: 500 12.5px var(--sans); color: var(--ink); }
+.arb-pitch-body { margin-top: 10px; display: grid; gap: 8px; }
+
 @media (max-width: 860px) {
-  .dd-wedges, .suites-grid, .launch-grid, .moat-grid { grid-template-columns: 1fr; }
+  .dd-wedges, .suites-grid, .launch-grid, .moat-grid, .arb-grid { grid-template-columns: 1fr; }
   .metrics { grid-template-columns: repeat(2, 1fr); }
   .metric { border-bottom: 1px solid var(--rule); }
   .card-body { grid-template-columns: 1fr; }

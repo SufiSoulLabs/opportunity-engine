@@ -406,6 +406,28 @@ async def get_forecasts(platform: Optional[str] = None):
     return store.list_forecasts(platform)
 
 
+@app.get("/api/arbitrage")
+async def get_arbitrage(
+    target: str = "both",
+    refresh: bool = False,
+    include_contested: bool = False,
+    min_hs_installs: int = 150,
+):
+    from .adapters import zoho_pipedrive
+    from . import arbitrage
+    hs, zo, pd = await asyncio.gather(
+        zoho_pipedrive.load_hubspot_raw(refresh=refresh),
+        zoho_pipedrive.fetch_zoho_crm(refresh=refresh),
+        zoho_pipedrive.fetch_pipedrive(refresh=refresh),
+    )
+    return arbitrage.find_crm_arbitrage(
+        hs, zo, pd,
+        target_store=target,
+        min_hs_installs=max(1, int(min_hs_installs)),
+        include_contested=include_contested,
+    )
+
+
 @app.get("/")
 async def index():
     return FileResponse(os.path.join(STATIC, "index.html"))

@@ -1,0 +1,289 @@
+"""Public catalog crawlers for twin B2B CRM marketplaces: Zoho CRM & Pipedrive (v9.0).
+
+Strictly honest supply-vacuum adapters:
+  - Zoho CRM Marketplace (`marketplace.zoho.com/getdata`): ~1,255 extensions, clean public JSON.
+    Does NOT publish raw install counts; used strictly for 100%-coverage supply vacuum & rating weakness.
+  - Pipedrive Marketplace (public Algolia `apps-live` index): ~546 apps, single-call public JSON.
+    Does NOT publish raw install counts; used strictly for 100%-coverage supply vacuum & rating weakness.
+  - Both cached on disk in `data/` with a 7-day TTL.
+"""
+from __future__ import annotations
+
+import asyncio
+import glob
+import gzip
+import json
+import os
+import re
+import time
+from datetime import datetime
+from typing import Callable, Optional
+
+import httpx
+
+DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "data")
+
+ZOHO_URL = "https://marketplace.zoho.com/getdata"
+ZOHO_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; opportunity-engine/9.0)",
+    "Referer": "https://marketplace.zoho.com/app/crm",
+    "X-Requested-With": "XMLHttpRequest",
+    "Accept": "application/json, text/javascript, */*; q=0.01",
+}
+
+PIPEDRIVE_ALGOLIA_URL = (
+    "https://3ucuw784iz-dsn.algolia.net/1/indexes/*/queries"
+    "?x-algolia-api-key=7c883ce90bcb1bcf471cb4a91df5d42a"
+    "&x-algolia-application-id=3UCUW784IZ"
+)
+PIPEDRIVE_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; opportunity-engine/9.0)",
+    "Content-Type": "application/json",
+    "Accept": "application/json",
+}
+
+_MEMO: dict[str, tuple[float, list[dict]]] = {}
+
+
+def _clean(s: Optional[str]) -> str:
+    return re.sub(r"\s+", " ", (s or "")).strip()
+
+
+def _parse_zoho_date(s: Optional[str]) -> Optional[str]:
+    if not s:
+        return None
+    raw = str(s).strip()
+    for fmt in ("%b %d, %Y", "%B %d, %Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def _compact_zoho(e: dict) -> dict:
+    ns = _clean(e.get("namespace"))
+    num_r = int(e.get("ratingCount") or 0)
+    raw_avg = e.get("avgrating")
+    rating = float(raw_avg) if (raw_avg is not None and num_r > 0 and float(raw_avg) > 0) else None
+    eid = str(e.get("ext_uuid") or e.get("extensionId") or ns or "").strip()
+    return {
+        "id": eid,
+        "store": "zoho",
+        "title": _clean(e.get("title")),
+        "tagline": _clean(e.get("tagline")),
+        "description": "",
+        "category": _clean(e.get("categoryName")),
+        "company": _clean(e.get("companyNameSpace") or e.get("companyName")),
+        "rating": round(rating, 2) if rating is not None else None,
+        "num_ratings": num_r,
+        "pricing": _clean(e.get("pricing") or "Free"),
+        "published_date": _parse_zoho_date(e.get("publishedDate")),
+        "url": f"https://marketplace.zoho.com/app/crm/{ns}" if ns else "https://marketplace.zoho.com/app/crm",
+    }
+
+
+def _compact_pipedrive(h: dict) -> dict:
+    scores = ((h.get("ratings") or {}).get("scores") or h.get("scores") or {})
+    total_scores = int(scores.get("total") or 0)
+    written_reviews = int(h.get("reviews") or 0)
+    num_r = max(written_reviews, total_scores)
+    raw_avg = scores.get("average")
+    rating = float(raw_avg) if (raw_avg is not None and num_r > 0 and float(raw_avg) > 0) else None
+    cats = [c.get("name") for c in (h.get("categories") or []) if isinstance(c, dict) and c.get("name")]
+    jtbd = [c.get("name") for c in (h.get("jtbd_categories") or []) if isinstance(c, dict) and c.get("name")]
+    ap = _clean(h.get("app_path"))
+    url = f"https://www.pipedrive.com/en/marketplace{ap}" if ap.startswith("/") else "https://www.pipedrive.com/en/marketplace"
+    return {
+        "id": str(h.get("objectID") or ap or _clean(h.get("name"))).strip(),
+        "store": "pipedrive",
+        "title": _clean(h.get("name")),
+        "tagline": _clean(h.get("tagline")),
+        "description": _clean(h.get("description")),
+        "categories": cats,
+        "jtbd_categories": jtbd,
+        "category": cats[0] if cats else "",
+        "company": _clean(h.get("company_name")),
+        "rating": round(rating, 2) if rating is not None else None,
+        "num_ratings": num_r,
+        "num_reviews": written_reviews,
+        "pricing": "",
+        "published_date": None,
+        "url": url,
+    }
+
+
+def _load_cached(prefix: str, ttl_days: float) -> Optional[list[dict]]:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    files = sorted(glob.glob(os.path.join(DATA_DIR, f"{prefix}_*.json.gz")))
+    if not files:
+        return None
+    latest = files[-1]
+    mtime = os.path.getmtime(latest)
+    if time.time() - mtime >= ttl_days * 86400:
+        return None
+    memo = _MEMO.get(latest)
+    if memo and memo[0] == mtime:
+        return memo[1]
+    with gzip.open(latest, "rt", encoding="utf-8") as f:
+        data = json.load(f)
+    _MEMO[latest] = (mtime, data)
+    return data
+
+
+def _save_cache(prefix: str, rows: list[dict]) -> str:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    stamp = time.strftime("%Y%m%d", time.gmtime())
+    out = os.path.join(DATA_DIR, f"{prefix}_{stamp}.json.gz")
+    with gzip.open(out, "wt", encoding="utf-8") as f:
+        json.dump(rows, f)
+    _MEMO[out] = (os.path.getmtime(out), rows)
+    return out
+
+
+async def _get_retry(client: httpx.AsyncClient, url: str, params: dict) -> Optional[httpx.Response]:
+    for attempt in range(4):
+        try:
+            r = await client.get(url, params=params)
+            if r.status_code in (429, 502, 503, 504):
+                await asyncio.sleep(1.0 * (attempt + 1))
+                continue
+            return r
+        except (httpx.HTTPError, asyncio.TimeoutError):
+            if attempt == 3:
+                return None
+            await asyncio.sleep(1.0 * (attempt + 1))
+    return None
+
+
+async def fetch_zoho_crm(
+    progress: Optional[Callable[[str], None]] = None,
+    ttl_days: float = 7.0,
+    refresh: bool = False,
+) -> list[dict]:
+    """Fetch complete Zoho CRM Marketplace catalog (~1,255 extensions), cached 7 days."""
+    if not refresh:
+        cached = _load_cached("zoho_crm", ttl_days)
+        if cached is not None:
+            if progress:
+                progress(f"Loaded cached Zoho CRM Marketplace ({len(cached):,} extensions)")
+            return cached
+
+    base_params = {
+        "limit": 50,
+        "product": "crm",
+        "plan": "All",
+        "price": "All",
+        "rating": 0,
+        "categoryId": -1,
+        "pageaction": "viewall",
+        "deployment": 0,
+    }
+
+    async with httpx.AsyncClient(timeout=25, headers=ZOHO_HEADERS, follow_redirects=True) as client:
+        r0 = await _get_retry(client, ZOHO_URL, {**base_params, "startFrom": 0})
+        if not r0 or r0.status_code != 200 or not r0.text.strip():
+            raise RuntimeError("Zoho CRM Marketplace returned an empty or error response.")
+        d0 = r0.json()
+        total = int(d0.get("totalExtensions") or 0)
+        sd0 = d0.get("serviceDetails") or []
+        page0 = (sd0[0].get("extensionDetails") or []) if sd0 else []
+        rows = [_compact_zoho(e) for e in page0 if isinstance(e, dict)]
+
+        # Zoho serves 15 items per page with 1-item overlap at multiples of 15; step=14 guarantees zero skipped items.
+        step = max(1, len(page0) - 1) if len(page0) >= 2 else 14
+        offsets = list(range(step, total + 1, step))
+        if progress:
+            progress(f"Crawling Zoho CRM Marketplace: {total:,} extensions across {len(offsets) + 1} pages")
+
+        sem = asyncio.Semaphore(6)
+
+        async def fetch_page(off: int) -> list[dict]:
+            async with sem:
+                r = await _get_retry(client, ZOHO_URL, {**base_params, "startFrom": off})
+                if not r or r.status_code != 200 or not r.text.strip():
+                    return []
+                try:
+                    d = r.json()
+                except Exception:
+                    return []
+                sd = d.get("serviceDetails") or []
+                exts = (sd[0].get("extensionDetails") or []) if sd else []
+                return [_compact_zoho(e) for e in exts if isinstance(e, dict)]
+
+        for chunk in await asyncio.gather(*[fetch_page(o) for o in offsets]):
+            rows.extend(chunk)
+
+    seen: dict[str, dict] = {}
+    for row in rows:
+        key = row["id"] or row["title"].lower()
+        if key and key not in seen:
+            seen[key] = row
+    dedup = list(seen.values())
+    _save_cache("zoho_crm", dedup)
+    if progress:
+        progress(f"Cached {len(dedup):,} Zoho CRM extensions")
+    return dedup
+
+
+async def fetch_pipedrive(
+    progress: Optional[Callable[[str], None]] = None,
+    ttl_days: float = 7.0,
+    refresh: bool = False,
+) -> list[dict]:
+    """Fetch complete Pipedrive Marketplace catalog (~546 apps) via public Algolia index, cached 7 days."""
+    if not refresh:
+        cached = _load_cached("pipedrive_apps", ttl_days)
+        if cached is not None:
+            if progress:
+                progress(f"Loaded cached Pipedrive Marketplace ({len(cached):,} apps)")
+            return cached
+
+    rows: list[dict] = []
+    async with httpx.AsyncClient(timeout=25, headers=PIPEDRIVE_HEADERS) as client:
+        page = 0
+        while True:
+            body = {
+                "requests": [{
+                    "indexName": "apps-live",
+                    "params": f"query=&hitsPerPage=1000&page={page}",
+                }]
+            }
+            r = await client.post(PIPEDRIVE_ALGOLIA_URL, json=body)
+            r.raise_for_status()
+            res = (r.json().get("results") or [{}])[0]
+            hits = res.get("hits") or []
+            for h in hits:
+                if isinstance(h, dict) and h.get("is_visible", True) is not False:
+                    rows.append(_compact_pipedrive(h))
+            nb_pages = int(res.get("nbPages") or 1)
+            page += 1
+            if page >= nb_pages or not hits:
+                break
+
+    seen: dict[str, dict] = {}
+    for row in rows:
+        key = row["id"] or row["title"].lower()
+        if key and key not in seen:
+            seen[key] = row
+    dedup = list(seen.values())
+    _save_cache("pipedrive_apps", dedup)
+    if progress:
+        progress(f"Cached {len(dedup):,} Pipedrive Marketplace apps")
+    return dedup
+
+
+async def load_hubspot_raw(
+    progress: Optional[Callable[[str], None]] = None,
+    ttl_days: float = 14.0,
+    refresh: bool = False,
+) -> list[dict]:
+    """Load raw HubSpot catalog dicts (exact live company install counts) from disk or live fetch."""
+    if not refresh:
+        cached = _load_cached("hubspot_apps", ttl_days)
+        if cached is not None:
+            return cached
+    from . import hubspot
+    await hubspot.full_marketplace(progress or (lambda _m: None), ttl_days=0 if refresh else ttl_days)
+    cached = _load_cached("hubspot_apps", ttl_days=30.0)
+    return cached or []

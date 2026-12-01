@@ -15,6 +15,7 @@
     <div class="wrap topbar-inner">
       <a class="brand" href="/" id="brand-link"><span class="brand-mark" aria-hidden="true">◐</span> Opportunity Engine</a>
       <nav class="topnav">
+        <button class="link-btn" id="arbitrage-btn" type="button">Arbitrage</button>
         <button class="link-btn" id="query-btn" type="button">Query audit</button>
         <button class="link-btn" id="accuracy-btn" type="button">Accuracy</button>
         <button class="link-btn" id="tests-btn" type="button">My tests</button>
@@ -174,6 +175,13 @@
       <button class="btn-primary" id="qa-submit" type="submit">Audit query</button>
     </form>
     <div id="qa-body"></div>
+  </dialog>
+
+  <dialog id="arbitrage-dialog" class="dialog dialog-wide">
+    <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
+    <h2>Cross-CRM Arbitrage Radar</h2>
+    <p class="muted small" style="margin:0 0 12px">Solo-buildable CRM utilities with <b>measured paying companies on HubSpot</b> that have <b>0 or weak rivals</b> on <b>Zoho CRM</b> (India-native payouts) or <b>Pipedrive</b>. Zero fabricated installs.</p>
+    <div id="arb-body"></div>
   </dialog>
 
   <script src="/static/app.js"></script>

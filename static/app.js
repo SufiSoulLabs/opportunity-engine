@@ -22,6 +22,7 @@
   $("#tests-btn").onclick = openTests;
   $("#accuracy-btn").onclick = openAccuracy;
   if ($("#query-btn")) $("#query-btn").onclick = () => { $("#query-dialog").showModal(); $("#qa-query").focus(); };
+  if ($("#arbitrage-btn")) $("#arbitrage-btn").onclick = () => openArbitrage("both", false, false);
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1066,5 +1067,120 @@
         $("#qa-submit").disabled = false;
       }
     });
+  }
+
+  let arbTarget = "both";
+  let arbShowContested = false;
+
+  async function openArbitrage(target = arbTarget, refresh = false, includeContested = arbShowContested) {
+    arbTarget = target;
+    arbShowContested = includeContested;
+    const dlg = $("#arbitrage-dialog");
+    const box = $("#arb-body");
+    if (!dlg || !box) return;
+    if (!dlg.open) dlg.showModal();
+    box.innerHTML = `<p class="muted small">${refresh ? "Re-crawling live HubSpot, Zoho CRM (1,255) & Pipedrive (546) catalogs…" : "Loading Cross-CRM Arbitrage Radar across HubSpot, Zoho CRM & Pipedrive…"}</p>`;
+    try {
+      const qs = `target=${encodeURIComponent(target)}&refresh=${refresh ? "true" : "false"}&include_contested=${includeContested ? "true" : "false"}`;
+      const r = await fetch("/api/arbitrage?" + qs);
+      const d = await r.json();
+      if (!r.ok) { box.innerHTML = `<p class="error-inline">${esc(d.detail || "Could not load arbitrage radar")}</p>`; return; }
+
+      const cat = d.catalogs || {};
+      const sm = d.summary || {};
+      const stTag = (st, lbl) => {
+        const cls = st === "wide_open" ? "tag-high" : st === "weak_field" ? "tag-assume" : "tag-low";
+        return `<span class="tag ${cls}">${esc(lbl)}</span>`;
+      };
+      const storeBox = (name, ev, extraBadge = "") => {
+        const hasRivals = (ev.rivals || []).length > 0;
+        const rivalsHtml = hasRivals
+          ? `<ul class="arb-list">${ev.rivals.slice(0, 3).map((rv) => `<li><a href="${esc(rv.url)}" target="_blank" rel="noopener">${esc(rv.title)}</a> · ${stars(rv.rating)} (${rv.num_ratings} rev)${rv.pricing ? ` · ${esc(rv.pricing)}` : ""}</li>`).join("")}</ul>`
+          : `<p class="small arb-empty"><b>0 matching apps found</b> across the full catalog — completely empty shelf!</p>`;
+        return `<div class="arb-store ${ev.status === "wide_open" ? "is-open" : ""}">
+          <div class="arb-store-head"><b>${esc(name)}</b> ${extraBadge} ${stTag(ev.status, ev.status_label)}</div>
+          ${hasRivals ? `<p class="muted small" style="margin:2px 0 4px">${esc(ev.summary)}</p>` : ""}
+          ${rivalsHtml}
+        </div>`;
+      };
+
+      const cardsHtml = (d.gaps || []).map((g, idx) => {
+        const bestLabel = g.best_store === "zoho" ? "Best target: Zoho CRM · India payouts" : "Best target: Pipedrive";
+        const hsProof = (g.hubspot_apps || []).map((a) => `<li><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a> · <b>${num(a.installs)} companies</b> · ${stars(a.rating)} (${a.num_ratings} rev)</li>`).join("");
+        const p = g.pitch || {};
+        return `<article class="arb-card">
+          <div class="arb-head">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <span class="arb-rank">#${idx + 1}</span>
+              <h4>${esc(g.workflow_title)}</h4>
+              ${stTag(g.best_status, g.best_status_label)}
+              <span class="tag tag-measured">${esc(g.buildability)}</span>
+              <span class="tag tag-assume">${esc(bestLabel)}</span>
+            </div>
+            <div class="arb-hs-big"><b>${num(g.hubspot_installs)}</b><span>HubSpot companies</span></div>
+          </div>
+          <p class="small" style="margin:0;color:var(--ink-2)">${esc(g.workflow_desc)}</p>
+          <div class="arb-grid">
+            <div class="arb-store">
+              <div class="arb-store-head"><b>Proven HubSpot Demand</b> <span class="muted small">${g.hubspot_app_count} native app${g.hubspot_app_count === 1 ? "" : "s"}</span></div>
+              <ul class="arb-list">${hsProof}</ul>
+              <p class="muted small" style="margin:4px 0 0">${esc(g.build_why)}</p>
+            </div>
+            <div class="arb-twins">
+              ${storeBox("Zoho CRM (350k+ cos)", g.zoho, `<span class="tag tag-measured">India billing</span>`)}
+              ${storeBox("Pipedrive (100k+ cos)", g.pipedrive)}
+            </div>
+          </div>
+          <details class="arb-pitch">
+            <summary>Reverse-SaaS $${p.fixed_fee_usd || 500} Client Pitch &amp; ${esc(p.partner_directory_label || "Partner")} Email</summary>
+            <div class="arb-pitch-body">
+              <p class="muted small" style="margin:0">${esc(p.india_payout_note || "")} · <a href="${esc(p.partner_directory_url || "#")}" target="_blank" rel="noopener">Open ${esc(p.partner_directory_label || "Partner Directory")} ↗</a></p>
+              <div class="bp-box">
+                <div class="audit-row"><h4>Client Reverse-SaaS Pitch ($${p.fixed_fee_usd || 500} flat → keep IP)</h4><button type="button" class="btn-ghost" data-arb-copy="client-${idx}">Copy pitch</button></div>
+                <div class="copy-box" data-arb-text="client-${idx}">${esc(p.client_pitch || "")}</div>
+              </div>
+              <div class="bp-box">
+                <div class="audit-row"><h4>Agency / Solutions Partner Co-Sell Email (25% rev-share)</h4><button type="button" class="btn-ghost" data-arb-copy="partner-${idx}">Copy email</button></div>
+                <div class="copy-box" data-arb-text="partner-${idx}">${esc(p.partner_pitch || "")}</div>
+              </div>
+            </div>
+          </details>
+        </article>`;
+      }).join("");
+
+      box.innerHTML = `
+        <div class="arb-bar">
+          <div class="arb-pills">
+            <button type="button" class="lane-pill ${target === "both" ? "on" : ""}" data-arb-t="both">All Twin Gaps (${(d.gaps || []).length})</button>
+            <button type="button" class="lane-pill lane-safe ${target === "zoho" ? "on" : ""}" data-arb-t="zoho">Zoho CRM · ${sm.zoho_wide_open || 0} empty / ${sm.zoho_weak || 0} weak</button>
+            <button type="button" class="lane-pill lane-early ${target === "pipedrive" ? "on" : ""}" data-arb-t="pipedrive">Pipedrive · ${sm.pipedrive_wide_open || 0} empty / ${sm.pipedrive_weak || 0} weak</button>
+          </div>
+          <div class="arb-actions">
+            <label class="small muted" style="display:flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="arb-contested" ${includeContested ? "checked" : ""}> Show contested</label>
+            <button type="button" class="btn-ghost" id="arb-refresh">Refresh live catalogs</button>
+          </div>
+        </div>
+        <p class="muted small" style="margin:0 0 12px">Scanned <b>${(cat.hubspot_total || 0).toLocaleString()}</b> HubSpot apps (${cat.hubspot_native_tools || 0} solo-buildable native micro-tools → ${cat.hubspot_workflows || 0} workflows) vs <b>${(cat.zoho_total || 0).toLocaleString()}</b> Zoho CRM extensions &amp; <b>${(cat.pipedrive_total || 0).toLocaleString()}</b> Pipedrive apps. ${esc(d.honesty_note || "")}</p>
+        <div class="arb-cards">${cardsHtml || `<p class="muted">No uncontested gaps found for this filter.</p>`}</div>`;
+
+      box.querySelectorAll("[data-arb-t]").forEach((b) => b.addEventListener("click", () => openArbitrage(b.dataset.arbT, false, arbShowContested)));
+      const chk = $("#arb-contested");
+      if (chk) chk.addEventListener("change", () => openArbitrage(arbTarget, false, chk.checked));
+      const ref = $("#arb-refresh");
+      if (ref) ref.addEventListener("click", () => openArbitrage(arbTarget, true, arbShowContested));
+      box.querySelectorAll("[data-arb-copy]").forEach((b) => b.addEventListener("click", async () => {
+        const key = b.dataset.arbCopy;
+        const el = box.querySelector(`[data-arb-text="${key}"]`);
+        if (!el) return;
+        try {
+          await navigator.clipboard.writeText(el.textContent || "");
+          const old = b.textContent;
+          b.textContent = "Copied ✓";
+          setTimeout(() => { b.textContent = old; }, 1400);
+        } catch (_) {}
+      }));
+    } catch (err) {
+      box.innerHTML = `<p class="error-inline">${esc(String(err))}</p>`;
+    }
   }
 })();

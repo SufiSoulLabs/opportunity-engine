@@ -1419,4 +1419,85 @@ def test_v80_reverse_saas_and_partner_kit():
     assert "ecosystem.hubspot.com/marketplace/solutions" in bp_hs["reverse_saas_and_partner"]["partner_directory_url"]
 
 
+def test_v90_native_micro_tool_filter():
+    from app import arbitrage
+
+    zoom = {"name": "Zoom", "description": "Sync Zoom webinars and meetings with HubSpot contacts.", "installs": 25000, "builtByHubSpot": False}
+    slack = {"name": "Slack", "description": "Send HubSpot deal notifications directly inside Slack.", "installs": 40000, "builtByHubSpot": False}
+    klaviyo = {"name": "Klaviyo Sync", "description": "Connect Klaviyo email marketing platform with HubSpot.", "installs": 3200, "builtByHubSpot": False}
+    hs_own = {"name": "HubSpot Workflows", "description": "Native HubSpot workflow automation.", "installs": 50000, "builtByHubSpot": True}
+    assert arbitrage.is_native_micro_tool(zoom)[0] is False
+    assert arbitrage.is_native_micro_tool(slack)[0] is False
+    assert arbitrage.is_native_micro_tool(klaviyo)[0] is False
+    assert arbitrage.is_native_micro_tool(hs_own)[0] is False
+
+    duper = {"name": "Deal Duplicator", "description": "Duplicating a Deal on HubSpot has never been easier.", "installs": 2085, "builtByHubSpot": False}
+    audit = {"name": "Portal Audit System", "description": "Automated HubSpot portal audits and workflow mapping.", "installs": 299, "builtByHubSpot": False}
+    bulk = {"name": "Lift Bulk Property Upload Tool", "description": "Bulk create HubSpot properties from CSV.", "installs": 286, "builtByHubSpot": False}
+    exp = {"name": "Conversations Export & Analytics", "description": "Bulk conversation exports for HubSpot.", "installs": 563, "builtByHubSpot": False}
+    for app in (duper, audit, bulk, exp):
+        ok, build, _ = arbitrage.is_native_micro_tool(app)
+        assert ok is True and build.startswith("FAST")
+
+
+def test_v90_arbitrage_matcher_ranks_wide_open_above_contested():
+    from app import arbitrage
+
+    hs = [
+        {"name": "Deal Duplicator", "description": "Duplicating a Deal on HubSpot has never been easier.", "installs": 2085, "rating": 4.8, "num_ratings": 20, "builtByHubSpot": False, "url": "https://hs/duper"},
+        {"name": "Clone Attack", "description": "Duplicate HubSpot Deals, Contacts, and Tickets.", "installs": 1068, "rating": 4.9, "num_ratings": 12, "builtByHubSpot": False, "url": "https://hs/clone"},
+        {"name": "DoCurrencies Plugin", "description": "Updates HubSpot currency exchange rates every day.", "installs": 400, "rating": 4.7, "num_ratings": 9, "builtByHubSpot": False, "url": "https://hs/fx"},
+    ]
+    zoho = [
+        {"id": "z1", "store": "zoho", "title": "Auto Currency Exchange Rate Updater for Zoho CRM", "tagline": "Daily currency exchange rates inside Zoho CRM.", "category": "Finance", "rating": 4.8, "num_ratings": 40, "pricing": "Paid", "published_date": "2026-01-10", "url": "https://zoho/fx"},
+    ]
+    pipedrive = [
+        {"id": "p1", "store": "pipedrive", "title": "Auto Currency Exchange Rate Sync", "tagline": "Daily currency exchange rates updater for Pipedrive deals.", "description": "Auto sync currency rates daily.", "categories": ["Finance"], "rating": 4.8, "num_ratings": 40, "url": "https://pd/fx"},
+    ]
+    res = arbitrage.find_crm_arbitrage(hs, zoho, pipedrive, target_store="both", include_contested=True)
+    assert len(res["gaps"]) == 2
+    top = res["gaps"][0]
+    bot = res["gaps"][1]
+    assert top["workflow_title"] == "Deal Duplicator"
+    assert top["hubspot_installs"] == 3153  # clustered Deal Duplicator + Clone Attack
+    assert top["best_status"] == "wide_open"
+    assert top["zoho"]["rival_count"] == 0 and top["pipedrive"]["rival_count"] == 0
+    assert bot["workflow_title"] == "DoCurrencies Plugin"
+    assert bot["zoho"]["status"] == "contested" and bot["pipedrive"]["status"] == "contested"
+    assert top["arbitrage_score"] > bot["arbitrage_score"]
+
+
+def test_v90_api_arbitrage_endpoint(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    from app.adapters import zoho_pipedrive
+
+    async def fake_hs(**_kw):
+        return [
+            {"name": "Split Test Automation", "description": "Run A/B and multivariate split tests natively in HubSpot workflows.", "installs": 805, "rating": 4.9, "num_ratings": 15, "builtByHubSpot": False, "url": "https://hs/split"},
+        ]
+
+    async def fake_zo(**_kw):
+        return [
+            {"id": "z1", "store": "zoho", "title": "Unrelated Invoice Tool", "tagline": "Send invoices from Zoho CRM.", "category": "Finance", "rating": 5.0, "num_ratings": 3, "pricing": "Paid", "published_date": "2026-08-01", "url": "https://zoho/inv"},
+        ]
+
+    async def fake_pd(**_kw):
+        return []
+
+    monkeypatch.setattr(zoho_pipedrive, "load_hubspot_raw", fake_hs)
+    monkeypatch.setattr(zoho_pipedrive, "fetch_zoho_crm", fake_zo)
+    monkeypatch.setattr(zoho_pipedrive, "fetch_pipedrive", fake_pd)
+
+    client = TestClient(main.app)
+    r = client.get("/api/arbitrage", params={"target": "both"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["catalogs"]["hubspot_total"] == 1
+    assert len(body["gaps"]) == 1
+    assert body["gaps"][0]["best_status"] == "wide_open"
+    assert "zoho.com/partners" in body["gaps"][0]["pitch"]["partner_directory_url"]
+
+
+
 
