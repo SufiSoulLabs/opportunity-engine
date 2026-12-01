@@ -20,6 +20,7 @@
   $("#method-btn").onclick = () => $("#method-dialog").showModal();
   $("#history-btn").onclick = openHistory;
   $("#tests-btn").onclick = openTests;
+  $("#accuracy-btn").onclick = openAccuracy;
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -115,12 +116,12 @@
 
   function diagnostics(res) {
     if (!res.base_rates) return "";
-    const br = res.base_rates, bt = res.backtest || {}, sb = res.size_bias || {};
+    const br = res.base_rates, bt = res.backtest || {}, sb = res.size_bias || {}, oe = res.owner_effect || {};
     const f3 = (x) => (x == null ? "—" : (x >= 0 ? "+" : "") + x.toFixed(3));
     const ci = (c) => (c ? `${f3(c[0])}…${f3(c[1])}` : "—");
     const btTxt = bt.status === "ok"
       ? `<b class="${bt.skill ? "up" : "down"}">${bt.skill ? "niche history has measurable skill" : "no measurable niche skill"}</b>: out-of-sample Brier skill ${f3(bt.brier_skill)} (${bt.ci_level || 90}% CI ${ci(bt.skill_ci)}), ${bt.configs_tried ?? "?"} settings tried
-         <br><span class="muted small">AUC ${bt.auc != null ? bt.auc.toFixed(2) : "—"} vs ${bt.auc_age_only != null ? bt.auc_age_only.toFixed(2) : "—"} age-only (lift CI ${ci(bt.auc_lift_ci)}) · ${bt.entrants.toLocaleString()} entrants in ${bt.niches} niches · ${bt.skill ? "odds use niche history" : "odds stay near the platform base rate"}</span>`
+         <br><span class="muted small">AUC ${bt.auc != null ? bt.auc.toFixed(2) : "—"} vs ${bt.auc_age_only != null ? bt.auc_age_only.toFixed(2) : "—"} age-only (lift CI ${ci(bt.auc_lift_ci)}) · ${bt.entrants.toLocaleString()} entrants in ${bt.niches} niches${bt.murphy_diagnosis ? ` · ${esc(bt.murphy_diagnosis)}` : ""}</span>`
       : `not enough history (${esc(bt.status || "n/a")})`;
     const cr = br.crawl || {};
     const covTxt = cr.crawled
@@ -131,16 +132,19 @@
     const rgTxt = rg ? `${esc(rg.note_rule || "")}<br><span class="muted small">${rg.status === "tracking"
         ? `tracking since ${esc(rg.baseline_date)} (${rg.days_tracked}d, ${rg.snapshots} snapshot${rg.snapshots === 1 ? "" : "s"})${rg.crowded ? ` · new entrants: crowded ${rg.crowded.reached_traction}/${rg.crowded.entrants}, other ${rg.other.reached_traction}/${rg.other.entrants}` : ""}${rg.note ? ` · ${esc(rg.note)}` : ""}`
         : esc(rg.status)}</span>` : "";
+    const oeTxt = oe.verdict ? `${esc(oe.verdict)}` : "";
     const ts = res.tests, tc = ts && ts.calibration;
     const tsTxt = ts ? `${ts.counts.open} open · ${ts.counts.pass} passed · ${ts.counts.kill} killed${ts.pace_per_month != null ? ` · ${ts.pace_per_month}/month` : ""}
        <br><span class="muted small">${tc.active ? `personal calibration active: ×${tc.multiplier} (${tc.observed} of ${tc.predicted} predicted reached traction)` : `personal calibration unlocks after ${tc.needed} passed tests with a traction follow-up (${tc.followups}/${tc.needed})`}</span>` : "";
+    const tn = res.test_next && res.test_next[0];
+    const tnTxt = tn ? `<b>${esc(tn.label)}</b><br><span class="muted small">Weitzman Pandora rule (wide upside beats dull safe bets when a test only costs 2 weeks)</span>` : "";
     return `<div class="diag">
       <div><span class="k">Platform base rate</span>${br.successes ?? 0} of ${(br.entrants ?? 0).toLocaleString()} newcomers from the last 2 years reached traction; <b>${odds(br.p_ref)}</b> of those aged 1–2 years did</div>
       <div><span class="k">Backtest (niche history → today)</span>${btTxt}</div>
       <div><span class="k">Size bias</span>corr(log demand, ranking) = <b>${sb.corr_log_demand != null ? sb.corr_log_demand.toFixed(2) : "—"}</b> ${sb.corr_odds != null ? `<br><span class="muted small">from odds ${sb.corr_odds.toFixed(2)} (should be ≈0) · from payoff ${sb.corr_payoff.toFixed(2)} (bigger niches pay more)</span>` : ""}</div>
       <div><span class="k">Data coverage</span>${covTxt}</div>
-      ${rg ? `<div><span class="k">Rule change</span>${rgTxt}</div>` : ""}
-      ${ts ? `<div><span class="k">My tests</span>${tsTxt}</div>` : ""}
+      ${rg ? `<div><span class="k">Rule change</span>${rgTxt}</div>` : (oeTxt ? `<div><span class="k">Platform owner effect</span>${oeTxt}</div>` : "")}
+      ${tn ? `<div><span class="k">Test next (Pandora rule)</span>${tnTxt}</div>` : (ts ? `<div><span class="k">My tests</span>${tsTxt}</div>` : "")}
     </div>`;
   }
 
@@ -166,12 +170,15 @@
       : (un.themes || []);
     const momS = m.momentum == null ? "unmeasured" : (res.platform === "wordpress" ? "180d downloads vs median" : "recent users vs median");
     const growth = m.snapshot_growth != null ? `<div class="s">${m.snapshot_growth >= 0 ? "+" : ""}${pct(m.snapshot_growth)} since snapshot ${Math.round(m.snapshot_age_days)}d ago</div>` : `<div class="s">${momS}</div>`;
+    const tnTag = e.test_next_rank != null ? `<span class="tag ${e.test_next_rank <= 3 ? "tag-high" : "tag-measured"}" title="Weitzman Pandora's-box test order">test next #${e.test_next_rank}</span>` : "";
+    const unstTag = m.unstable ? `<span class="tag tag-low" title="Appeared in top 10 in fewer than 3 of 5 random seeds">unstable</span>` : "";
+    const engSub = res.active_ranker && res.active_ranker !== "engine" && e.engine_rank ? `<span class="stability">engine #${e.engine_rank}</span>` : "";
     return `<article class="card">
       <div class="card-head">
         <div class="rank">${e.rank}</div>
         <div><h2 class="card-title">${esc(n.label)}</h2><p class="thesis">${esc(pb.thesis || "")}</p></div>
-        <div class="head-right">${conf(m.confidence)}<span class="tag tag-measured">measured</span>
-          <span class="stability">top-3 in <b>${pct(e.top_k_stability)}</b> of sims</span></div>
+        <div class="head-right">${tnTag}${unstTag}${conf(m.confidence)}<span class="tag tag-measured">measured</span>
+          ${engSub}<span class="stability">top-3 in <b>${pct(e.top_k_stability)}</b> of sims</span></div>
       </div>
       <div class="metrics">
         <div class="metric"><div class="k">Demand</div><div class="v">${num(m.demand)}</div><div class="s">${esc(unit)}</div></div>
@@ -185,7 +192,7 @@
         ${e.odds_p50 != null ? `<div class="ev-split">
           <div><span class="k">Odds of traction</span><b>${odds(e.odds_p50)}</b><span class="muted small">range ${odds(e.odds_p10)}–${odds(e.odds_p90)} · measured</span></div>
           <span class="times">×</span>
-          <div><span class="k">MRR if it works</span><b>${usd(e.if_works_mrr_p50)}</b><span class="muted small">${usd(e.if_works_mrr_p10)}–${usd(e.if_works_mrr_p90)} · ${esc(e.payoff_source || "")}</span></div>
+          <div><span class="k">MRR if it works</span><b>${usd(e.if_works_mrr_p50)}</b><span class="muted small">${usd(e.if_works_mrr_p10)}–${usd(e.if_works_mrr_p90)} · ${esc(e.payoff_source || "")}${e.exit_value_p50 ? ` · sale ≈ ${usd(e.exit_value_p50)} (3.9× profit · assumption)` : ""}</span></div>
         </div>` : ""}
         <div class="ev-top"><span class="ev-label">Expected MRR (risk-weighted) <span class="tag tag-assume">revenue/user is an assumption</span></span>
           <span class="ev-nums">P10 ${usd(e.mrr_p10)} · <b class="up">P25 ${usd(e.mrr_p25)}</b> · P50 ${usd(e.mrr_p50)} · P90 ${usd(e.mrr_p90)}</span></div>
@@ -296,5 +303,74 @@
       $("#history-dialog").close(); hide("error"); render(res);
     }));
     $("#history-dialog").showModal();
+  }
+
+  async function openAccuracy() {
+    const v = await (await fetch("/api/validation")).json();
+    if (!v || !v.synthetic) {
+      $("#accuracy-body").innerHTML = `<p class="muted">No accuracy report yet. Run <code>python -m app.validate</code> to test the engine.</p>`;
+      $("#accuracy-dialog").showModal();
+      return;
+    }
+    const badge = (p) => p === true ? `<span class="tag tag-high">pass</span>` : p === false ? `<span class="tag tag-low">fail</span>` : `<span class="tag tag-assume">waiting</span>`;
+    const rows = [
+      ["T1 Known-answer", v.synthetic],
+      ["T2 Placebo (200×)", v.placebo],
+      v.timetravel ? ["T3 Time machine (WP)", v.timetravel] : null,
+      v.timetravel && v.timetravel.gates ? ["T3b Gate check", v.timetravel.gates] : null,
+      v.stability && v.stability.wordpress ? ["T4 Stability (WP)", v.stability.wordpress] : null,
+      v.stability && v.stability.apify ? ["T4 Stability (Apify)", v.stability.apify] : null,
+      v.audit && v.audit.wordpress ? ["T5 Data audit (WP)", v.audit.wordpress] : null,
+      v.audit && v.audit.apify ? ["T5 Data audit (Apify)", v.audit.apify] : null,
+      v.forecasts ? ["T6 Forecast ledger", v.forecasts] : null,
+    ].filter(Boolean);
+
+    let html = `<p class="muted small">Last checked ${esc((v.generated_at || "").replace("T", " ").replace("Z", " UTC"))}. Every test below uses real code and real data — bad results are shown as they are.</p>
+      <div class="table-wrap"><table class="data acc-table"><thead><tr><th>Check</th><th>Verdict</th><th>What happened</th></tr></thead><tbody>` +
+      rows.map(([lbl, r]) => `<tr><td><b>${esc(lbl)}</b></td><td>${badge(r.passed)}</td><td class="wrap">${esc(r.summary || "")}</td></tr>`).join("") +
+      `</tbody></table></div>`;
+
+    const tt = v.timetravel;
+    if (tt && tt.rankers) {
+      const names = [
+        ["engine", "Engine (P25 EV)"],
+        ["pandora", "Test next (Pandora)"],
+        ["user_rule", "Your rule (demand ÷ comp)"],
+        ["dawes_equal", "Dawes equal-weight"],
+        ["demand_only", "Demand only"],
+        ["random", "Random (floor)"],
+      ].filter(([k]) => tt.rankers[k]);
+      const maxX = Math.max(2.0, ...names.map(([k]) => Math.max(tt.rankers[k].top_lift || 0, (tt.rankers[k].top_lift_ci || [0, 0])[1] || 0))) * 1.1;
+      const pctX = (x) => Math.max(0, Math.min(100, (x / maxX) * 100));
+      html += `<h3 class="acc-h">Time machine: WordPress ${esc(tt.t0)} → ${esc(tt.t1)} (top-${tt.rankers.engine.top_k} lift vs average niche)</h3>
+        <p class="muted small">1.0× = no better than picking at random. Higher is better; bars show 90% uncertainty range across niches.</p>
+        <div class="tt-chart">` +
+        names.map(([k, lbl]) => {
+          const r = tt.rankers[k], ci = r.top_lift_ci || [r.top_lift, r.top_lift];
+          const win = tt.recommended_ranker === k && k !== "random";
+          return `<div class="tt-row">
+            <div class="tt-lbl">${esc(lbl)}${win ? ` <span class="tag tag-measured">default</span>` : ""}</div>
+            <div class="tt-track">
+              <div class="tt-ref" style="left:${pctX(1.0)}%" title="1.0× random baseline"></div>
+              <div class="tt-ci" style="left:${pctX(ci[0])}%;width:${Math.max(1, pctX(ci[1]) - pctX(ci[0]))}%"></div>
+              <div class="tt-dot ${r.top_lift > 1 ? "up" : ""}" style="left:${pctX(r.top_lift)}%"></div>
+            </div>
+            <div class="tt-num"><b>${r.top_lift.toFixed(2)}×</b> <span class="muted small">(${ci[0].toFixed(2)}–${ci[1].toFixed(2)}) · ρ ${r.spearman.toFixed(2)}</span></div>
+          </div>`;
+        }).join("") + `</div>`;
+      if (tt.caveats && tt.caveats.length) {
+        html += `<p class="muted small" style="margin-top:8px"><b>Known leaks in T3:</b> ${tt.caveats.map(esc).join(" ")}</p>`;
+      }
+    }
+    const fl = v.forecasts && v.forecasts.forecasts;
+    if (fl && fl.length) {
+      html += `<h3 class="acc-h">Frozen forward forecasts (T6)</h3><ul class="tests">` +
+        fl.map((f) => `<li class="trow"><div class="thead"><b>${esc(f.platform)}</b> <span class="tag tag-assume">${esc(f.status)}</span>
+          <span class="tag ${f.intact ? "tag-measured" : "tag-low"}">${f.intact ? "locked ✓" : "edited!"}</span>
+          <span class="muted small">saved ${esc(f.created_date)} · 6m check ${esc(f.due_6m)} · 12m check ${esc(f.due_12m)}</span></div>
+          <div class="small muted">Top 3 frozen: ${f.top3.map(esc).join(" · ")}</div></li>`).join("") + `</ul>`;
+    }
+    $("#accuracy-body").innerHTML = html;
+    $("#accuracy-dialog").showModal();
   }
 })();

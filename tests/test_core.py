@@ -323,3 +323,89 @@ def test_tests_api_round_trip(tmp_db):
     assert r["status"] == "pass" and r["niche_posterior"]["posterior"] > 0.04
     assert cl.post(f"/api/tests/{t['id']}/result", json={"value": 0}).status_code == 409
     assert cl.post(f"/api/tests/{t['id']}/traction", json={"reached": True}).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# v4: Pandora's box (R1), owner effect (R2), Murphy (R3), Wayback & T1/T6
+# ---------------------------------------------------------------------------
+def test_pandora_reservation_value_closed_form():
+    import numpy as np
+    w = np.linspace(0.0, 1.0, 100_001)
+    for c in (0.02, 0.08, 0.25):
+        z = ev.reservation_value(w, c)
+        assert z == pytest.approx(1.0 - (2 * c) ** 0.5, abs=1e-3)
+    # Same mean (200), but wider upside beats narrow safe bet when search costs 50
+    safe = ev.reservation_value(np.full(1000, 2000.0), 50.0, np.full(1000, 0.10))
+    upside = ev.reservation_value(np.full(1000, 10000.0), 50.0, np.full(1000, 0.02))
+    assert upside > safe
+    # Below cost: negative reservation value (not worth opening)
+    assert ev.reservation_value(np.full(100, 10.0), 50.0) < 0
+
+
+def test_murphy_decomposition_identity():
+    import numpy as np
+    from app import cohorts
+    p = np.array([0.1] * 100 + [0.9] * 100)
+    y = np.array([1] * 10 + [0] * 90 + [1] * 90 + [0] * 10, dtype=float)
+    m = cohorts.murphy_decomposition(p, y)
+    assert m["reliability"] == pytest.approx(0.0, abs=1e-9)
+    assert m["reliability"] - m["resolution"] + m["uncertainty"] == pytest.approx(m["brier_binned"], abs=1e-9)
+    assert m["resolution"] > 0.1
+
+
+def test_owner_effect_controls_durability_cut():
+    def mk(nid, owner_recent):
+        n = _niche([wp(f"z{nid}{i}", 5e4, 3.5, 30, 20) for i in range(4)], nid)
+        _cohort(n, 40, 3, winners=[5_000, 8_000, 12_000])
+        n.metrics["cohort"]["owner_recent"] = owner_recent
+        metrics.apply_cohort_gates(n, "wordpress", 1e9)
+        return n
+    a, b = mk(1, [{"title": "Official", "url": "u", "added": "2026-01-01"}]), mk(2, [])
+    ev.simulate([a, b], "wordpress", {**PLAT, "owner_effect": {"hurts": False}})
+    assert not a.ev["owner_cut_applied"]
+    assert a.ev["if_works_mrr_p50"] == pytest.approx(b.ev["if_works_mrr_p50"], rel=0.15)
+    assert a.ev["exit_value_p50"] > a.ev["if_works_mrr_p50"] * 12   # Acquire.com ~3.9x annual profit
+    a2, b2 = mk(1, [{"title": "Official", "url": "u", "added": "2026-01-01"}]), mk(2, [])
+    ev.simulate([a2, b2], "wordpress", {**PLAT, "owner_effect": {"hurts": True}})
+    assert a2.ev["owner_cut_applied"] and a2.ev["if_works_mrr_p50"] < b2.ev["if_works_mrr_p50"]
+
+
+def test_wayback_parsers():
+    from app import timetravel
+    assert timetravel.parse_installs("1+ million") == 1_000_000
+    assert timetravel.parse_installs("100,000+ active installations") == 100_000
+    assert timetravel.parse_installs("Fewer than 10") == 5.0
+    ts = datetime(2024, 11, 15, tzinfo=timezone.utc)
+    page_html = ('Active installations <strong>50,000+</strong> "ratingValue": 4.6, "ratingCount": 120, '
+                 '"dateModified": "2024-10-01T00:00:00+00:00" class="counter-count">12 of 20')
+    p = timetravel.parse_page(page_html, ts)
+    assert p["installs"] == 50_000 and p["rating"] == 4.6 and p["num_ratings"] == 120 and p["support_threads"] == 20
+    browse_html = ('<li class="wp-block-post plugin_tags-seo plugin_tags-sitemap">'
+                   '<h3 class="entry-title"><a href="https://wordpress.org/plugins/demo-seo/">Demo SEO</a></h3>'
+                   '<div data-rating="4.8"></div><span class="rating-count">(88 total ratings)</span>'
+                   '<div class="entry-excerpt">Fast SEO</div>'
+                   '<span class="plugin-author"><span>Jane</span></span>'
+                   '<span class="active-installs"><span>20,000+ active installations</span></span>'
+                   '<span class="tested-with"><span>Tested with 6.6.2</span></span></li>')
+    cards = timetravel.parse_browse_page(browse_html, ts)
+    assert len(cards) == 1 and cards[0]["slug"] == "demo-seo" and cards[0]["installs"] == 20_000 and cards[0]["tags"] == ["seo", "sitemap"]
+
+
+def test_synthetic_known_answer_recovers_truth():
+    from app import validate
+    res = validate.test_synthetic()
+    assert res["passed"] and res["spearman"] >= config.VALIDATION["synthetic_min_spearman"] and res["detected_skill"]
+
+
+def test_forecast_ledger_lock_and_tamper(tmp_db):
+    store = tmp_db
+    ranked = [{"label": "seo · sitemap", "keywords": ["seo"],
+               "ev": {"rank": 1, "test_next_rank": 1, "odds_p50": 0.03, "mrr_p25": 10.0, "if_works_mrr_p50": 300.0}}]
+    assert store.save_forecast("run1", "wordpress", "https://wordpress.org/plugins/", ranked)
+    assert not store.save_forecast("run2", "wordpress", "https://wordpress.org/plugins/", ranked)  # monthly dedupe
+    fs = store.list_forecasts("wordpress")
+    assert len(fs) == 1 and fs[0]["intact"] and fs[0]["status"] == "maturing"
+    with store.conn() as c:
+        c.execute("UPDATE forecasts SET due_6m='2099-01-01' WHERE id=?", (fs[0]["id"],))
+    assert not store.list_forecasts("wordpress")[0]["intact"]
+

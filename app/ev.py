@@ -39,6 +39,35 @@ def _rev_per_unit(rng, platform: str, S: int) -> tuple[np.ndarray, float]:
     return _lognormal(rng, sh["net_rev_per_user_month_usd"], (S, 1)), sh["net_rev_per_user_month_usd"][1]
 
 
+def reservation_value(w: np.ndarray, cost: float, p: np.ndarray | None = None) -> float:
+    """Weitzman (1979) Pandora's-box reservation value z solving E[p * max(w - z, 0)] = cost.
+
+    When peeking inside a niche costs `cost` (one 14-day test slot), open the niche with the
+    highest reservation value, and stop once your best found option beats every unopened niche.
+    Wide-upside niches get a higher reservation value than narrow 'safe' ones of equal mean.
+    """
+    w = np.asarray(w, dtype=float)
+    pw = w if p is None else np.asarray(p, dtype=float) * w
+    ev_0 = float(pw.mean())
+    if cost <= 0:
+        return float(w.max()) if len(w) else 0.0
+    if ev_0 <= cost:
+        return ev_0 - cost   # negative: not worth opening even compared with 0
+    lo, hi = 0.0, float(w.max())
+    if hi <= 0:
+        return -cost
+    p_arr = None if p is None else np.asarray(p, dtype=float)
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        excess = np.maximum(w - mid, 0.0)
+        val = float((excess if p_arr is None else p_arr * excess).mean())
+        if val > cost:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
 def simulate(niches: list[Niche], platform: str, plat: dict, seed: int = 7) -> None:
     survivors = [n for n in niches if n.passed]
     if not survivors:
@@ -74,14 +103,26 @@ def simulate(niches: list[Niche], platform: str, plat: dict, seed: int = 7) -> N
                        _lognormal(rng, (0.7, 1.0, 1.4), (S, N)))
     dem = _lognormal(rng, config.DEMAND_MEASUREMENT_SPREAD[platform], (S, N))
     dur = np.array([config.PLATFORM_RISK_PENALTY[n.metrics["platform_risk"]] for n in survivors])[None, :]
+    oe = plat.get("owner_effect")
+    # R2 (Foerderer 2018 vs Wen & Zhu 2019): only cut durability if platform data shows owner entry
+    # actually hurts newcomers (or if owner_effect wasn't computed, e.g. small/unit test).
+    apply_owner_cut = True if oe is None else bool(oe.get("hurts"))
     hazard = np.array([bool(n.metrics.get("owner_hazard")) for n in survivors])
-    if hazard.any():   # owner entry (Wen & Zhu 2019; Zhu & Liu 2018): assumption, capped at 1
+    if apply_owner_cut and hazard.any():
         hit = np.minimum(1.0, _lognormal(rng, config.OWNER_HAZARD_DURABILITY, (S, N)))
         dur = dur * np.where(hazard[None, :], hit, 1.0)
 
     if_works_units = PAY * dem * (mom ** config.MOMENTUM_ELASTICITY) * noise_m
     if_works_mrr = if_works_units * rev * dur
     mrr = P * if_works_mrr                                          # expected (risk-weighted) MRR
+
+    # R1: Weitzman (1979) Pandora's-box search. Zero cash spent, so slot cost = median niche E[MRR].
+    slot_cost = float(np.median(mrr.mean(axis=0))) * config.PANDORA_SLOT_COST_FRAC
+    res_vals = [reservation_value(if_works_mrr[:, i], slot_cost, P[:, i]) for i in range(N)]
+
+    # R4: Exit value if it works (Acquire.com Jan 2026: 3.9x annual profit, ASSUMPTION)
+    mult_exit = _lognormal(rng, config.EXIT_PROFIT_MULTIPLE, (S, 1))
+    exit_val = if_works_mrr * 12.0 * config.EXIT_PROFIT_MARGIN * mult_exit
 
     kk = min(config.TOP_K_STABILITY, N)
     order = np.argsort(-mrr, axis=1)[:, :kk]
@@ -94,6 +135,7 @@ def simulate(niches: list[Niche], platform: str, plat: dict, seed: int = 7) -> N
     pP = np.percentile(P, [10, 50, 90], axis=0)
     pW = np.percentile(if_works_mrr, [10, 50, 90], axis=0)
     pU = np.percentile(if_works_units, [10, 50, 90], axis=0)
+    pX = np.percentile(exit_val, [10, 50, 90], axis=0)
     for i, n in enumerate(survivors):
         n.ev = {
             "mrr_p10": float(pct[0, i]), "mrr_p25": float(pct[1, i]),
@@ -102,6 +144,11 @@ def simulate(niches: list[Niche], platform: str, plat: dict, seed: int = 7) -> N
             "if_works_mrr_p10": float(pW[0, i]), "if_works_mrr_p50": float(pW[1, i]),
             "if_works_mrr_p90": float(pW[2, i]),
             "if_works_units_p50": float(pU[1, i]),
+            "exit_value_p10": float(pX[0, i]), "exit_value_p50": float(pX[1, i]),
+            "exit_value_p90": float(pX[2, i]),
+            "reservation_mrr": float(res_vals[i]),
+            "slot_cost_mrr": slot_cost,
+            "owner_cut_applied": bool(apply_owner_cut and hazard[i]),
             "payoff_source": payoff_src[i],
             "top_k_stability": float(topk[i]),
             "revenue_per_unit_month_p50": rev_p50,
@@ -109,6 +156,8 @@ def simulate(niches: list[Niche], platform: str, plat: dict, seed: int = 7) -> N
     rank_key = f"mrr_p{config.RANK_BY_PERCENTILE}"
     for r, n in enumerate(sorted(survivors, key=lambda n: -n.ev[rank_key]), start=1):
         n.ev["rank"] = r
+    for r, n in enumerate(sorted(survivors, key=lambda n: -n.ev["reservation_mrr"]), start=1):
+        n.ev["test_next_rank"] = r
 
 
 def size_bias(niches: list[Niche]) -> dict:

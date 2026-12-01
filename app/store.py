@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS tests (
   metric TEXT, threshold REAL, deadline TEXT, card_hash TEXT,
   status TEXT DEFAULT 'open', result_value REAL, result_notes TEXT, closed_ts REAL,
   traction INTEGER, traction_ts REAL);
+CREATE TABLE IF NOT EXISTS forecasts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, created_ts REAL, run_id TEXT, platform TEXT,
+  url TEXT, due_6m TEXT, due_12m TEXT, picks TEXT, forecast_hash TEXT);
 """
 
 
@@ -247,3 +250,64 @@ def set_traction(tid: int, reached: bool) -> dict:
     with conn() as c:
         c.execute("UPDATE tests SET traction=?, traction_ts=? WHERE id=?", (int(reached), time.time(), tid))
     return get_test(tid)
+
+
+# ----------------------------------------------------------------------------
+# T6: Forward forecast ledger (freeze today's picks, hash-locked, scored at 6 & 12 months)
+# ----------------------------------------------------------------------------
+def forecast_hash(d: dict) -> str:
+    import hashlib
+    payload = json.dumps({
+        "created_ts": float(d["created_ts"]), "run_id": d["run_id"], "platform": d["platform"],
+        "url": d["url"], "due_6m": d["due_6m"], "due_12m": d["due_12m"], "picks": d["picks"],
+    }, sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+def save_forecast(run_id: str, platform: str, url: str, ranked: list[dict],
+                  min_gap_days: float = 28) -> bool:
+    """Freeze today's ranked picks for future scoring (at most once per month per scope)."""
+    if not ranked:
+        return False
+    now = time.time()
+    with conn() as c:
+        last = c.execute("SELECT MAX(created_ts) FROM forecasts WHERE platform=? AND url=?",
+                         (platform, url)).fetchone()[0]
+        if last and now - last < min_gap_days * 86400:
+            return False
+        picks = [{"label": n["label"], "rank": n["ev"].get("rank"),
+                  "test_next_rank": n["ev"].get("test_next_rank"),
+                  "odds_p50": round(float(n["ev"].get("odds_p50") or 0), 5),
+                  "mrr_p25": round(float(n["ev"].get("mrr_p25") or 0), 2),
+                  "if_works_mrr_p50": round(float(n["ev"].get("if_works_mrr_p50") or 0), 2),
+                  "keywords": n.get("keywords") or []} for n in ranked[:20]]
+        due_6m = time.strftime("%Y-%m-%d", time.gmtime(now + 180 * 86400))
+        due_12m = time.strftime("%Y-%m-%d", time.gmtime(now + 365 * 86400))
+        rec = {"created_ts": now, "run_id": run_id, "platform": platform, "url": url,
+               "due_6m": due_6m, "due_12m": due_12m, "picks": picks}
+        h = forecast_hash(rec)
+        c.execute("INSERT INTO forecasts (created_ts, run_id, platform, url, due_6m, due_12m, picks, forecast_hash) "
+                  "VALUES (?,?,?,?,?,?,?,?)",
+                  (now, run_id, platform, url, due_6m, due_12m, json.dumps(picks), h))
+    return True
+
+
+def list_forecasts(platform: str | None = None) -> list[dict]:
+    cols = ("id", "created_ts", "run_id", "platform", "url", "due_6m", "due_12m", "picks", "forecast_hash")
+    q = f"SELECT {','.join(cols)} FROM forecasts" + (" WHERE platform=?" if platform else "") + " ORDER BY created_ts DESC"
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    out = []
+    with conn() as c:
+        for r in c.execute(q, (platform,) if platform else ()):
+            d = dict(zip(cols, r))
+            d["picks"] = json.loads(d["picks"] or "[]")
+            d["intact"] = forecast_hash(d) == d["forecast_hash"]
+            d["created_date"] = time.strftime("%Y-%m-%d", time.gmtime(d["created_ts"]))
+            if today >= d["due_12m"]:
+                d["status"] = "ready_12m"
+            elif today >= d["due_6m"]:
+                d["status"] = "ready_6m"
+            else:
+                d["status"] = "maturing"
+            out.append(d)
+    return out

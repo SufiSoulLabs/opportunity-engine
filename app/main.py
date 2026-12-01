@@ -171,6 +171,20 @@ async def test_traction(tid: int, r: TractionReq):
     return calibration.summary()
 
 
+@app.get("/api/validation")
+async def get_validation():
+    from . import validate
+    data = validate.load_saved()
+    if data:
+        data["forecasts"] = validate.test_forecasts()   # always fresh
+    return data
+
+
+@app.get("/api/forecasts")
+async def get_forecasts(platform: Optional[str] = None):
+    return store.list_forecasts(platform)
+
+
 @app.get("/")
 async def index():
     return FileResponse(os.path.join(STATIC, "index.html"))

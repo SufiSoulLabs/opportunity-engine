@@ -62,27 +62,45 @@ URL → adapter → TF-IDF + k-means niches → measure → stage-1 gates
 | `app/metrics.py` | Listing status, displaceable demand, momentum, platform risk, gates (incl. builder, closed, white space) |
 | `app/ev.py` | Odds × payoff Monte Carlo; size-bias diagnostic |
 | `app/reviews.py` | Complaint lexicon over 1–3★ reviews (+ optional LLM grouping); structural gap evidence |
-| `app/store.py` | SQLite: snapshots, runs, outcomes, Apify actor-metadata cache |
+| `app/store.py` | SQLite: snapshots, runs, outcomes, tests, frame snapshots, forecast ledger, Apify metadata cache |
+| `app/calibration.py` | Bayesian test updating, personal calibration multiplier, kill pivots |
+| `app/validate.py` | Accuracy test battery: T1 synthetic, T2 placebo (200×), T4 seed stability, T5 live audit, T6 ledger |
+| `app/timetravel.py` | T3/T3b WordPress time machine (Wayback Nov 2024 → real Nov 2025 newcomer outcomes vs baselines) |
+| `app/clock.py` | Freezable clock so the real pipeline runs cleanly "as of" a past date |
 | `app/config.py` | **Every assumption and threshold** |
+
+## Accuracy battery (v4)
+
+```bash
+.venv/bin/python -m app.validate              # T1, T2, T4, T5, T6 -> data/validate.json
+.venv/bin/python -m app.validate --timetravel # also runs T3/T3b WordPress time machine
+```
+
+- **T1 Known-answer:** synthetic 30-niche marketplace with planted odds and payoffs.
+- **T2 Placebo:** shuffles niche history 200× on real WordPress data; false-positive "skill" rate must stay ≤ 10%.
+- **T3/T3b Time machine:** rebuilds wordpress.org as of Nov 2024 from Internet Archive snapshots (`browse/popular/page/1..50` + pre-T0 recent indie winners), runs the frozen engine, and scores against real newcomers added Nov 2024–Nov 2025 vs simple baselines (demand only, high demand ÷ quality competitors, Dawes equal-weight, random). If a simple rule beats the engine, it becomes the default ranking.
+- **T4 Seed stability:** 5 clustering seeds; flags top-10 niches that appear in < 3/5 seeds as `unstable`.
+- **T5 Live data audit:** 30 random listings re-fetched live; requires ≥ 95% field match.
+- **T6 Forward forecast ledger:** monthly hash-locked snapshot of top picks, due for scoring at 6 and 12 months.
+
+## Research upgrades (v4)
+
+- **Weitzman (1979) Pandora's box (`test_next_rank`):** ranks niches by reservation value using zero-cash slot opportunity cost so wide-upside niches move ahead of dull safe ones.
+- **Measured platform-owner effect (Foerderer et al. 2018 vs Wen & Zhu 2019):** before-vs-after newcomer success around owner entries; durability is only cut if the store's data shows harm.
+- **Murphy (1973) Brier decomposition:** separates calibration error (reliability) from niche separation (resolution).
+- **Sale value:** Acquire.com Jan 2026 median 3.9× annual profit (assumption).
 
 ## Known limitations (be honest about these)
 
-- **The backtest is weak, and it's reported per run (v3: out-of-sample, with a 90% niche-bootstrap CI).**
-  - wordpress.org: out-of-sample Brier skill −0.001 (90% CI −0.006…+0.002) on ~5.7k newcomers. AUC is 0.80 vs 0.78 for age only (lift CI just above 0). Niche history ranks entrants slightly better but doesn't improve calibrated odds, so odds are not shrunk with a tuned k. (v2's +0.003 was in-sample.)
-  - Apify: Brier skill −0.007 (CI −0.014…−0.001) on only 289 old entrants in 5 niches. There's no skill, so odds are shrunk hard to the platform rate.
-- **Apify base rate (2.6%) is for the areas you can enter.** Crowded categories hidden by the 19 Nov 2026 Store search change are removed before odds are measured. Including them gave 8.0% in v2, because historically those were the easy wins.
-- **Slight leak in the backtest:** the old cohort's success is judged on *current* installs, not on installs at the time. This is level-adjusted, so only discrimination between niches is tested.
-- **Absolute dollar figures are low and uncalibrated.** They're the expected value for an *average newcomer*, including hobby plugins. A deliberate entrant who runs the validation test should do better. The test loop measures by how much.
-- **Monetization parameters are assumptions** (conversion, ARPU, revenue per user). They're shared across niches, so they barely change the ranking.
-- **Apify:** search is capped at 100 results (and since Nov 2026, `sortBy` is ignored and `stats` fields may be missing), so the full store is crawled and coverage is reported. Missing 30-day users are filled from the 7- and 90-day figures. Listings with no usage data are dropped, not counted as zero. `createdAt` is sampled (inverse-probability weighted). Apify has no public review text.
-- **Platform-owner hazard** uses a fixed durability cut (0.5–1.0, an assumption) when the owner shipped in the niche in the last 2 years or has it on its public roadmap.
-- **The "established author" test** uses current demand to judge establishment at launch time, which is approximate.
-- Clustering is TF-IDF. Loose clusters are flagged and their confidence downgraded.
+- **The backtest is weak, and it's reported per run (out-of-sample, 90% niche-bootstrap CI + Murphy split).**
+- **Apify base rate (2.6%) is for the areas you can enter.** Crowded categories hidden by the 19 Nov 2026 Store search change are removed before odds are measured.
+- **Absolute dollar figures are low and uncalibrated.** They're the expected value for an *average newcomer*, including hobby plugins. A deliberate entrant who runs the validation test should do better.
+- **Monetization parameters and exit multiples are assumptions.** They're shared across niches, so they barely change the ranking.
+- **Zero cash:** every validation playbook uses free channels only (no ads, no paid tools).
 
-## Test loop (v3)
+## Test loop
 
-1. On a ranked niche, press **Start 14-day test**. You get a pre-filled card with a theory, a hypothesis, one metric, a pass mark, and a deadline. Edit it, then lock it. The card is hashed, so any later edit shows up as "edited!".
+1. On a ranked niche, press **Start 14-day test**. Edit and lock the pre-registered card (hashed).
 2. On the deadline, enter the number in **My tests**. The verdict comes from the locked pass mark.
-3. For passes, record later whether the niche reached traction. Killed tests suggest at most 2 adjacent niches from the same run.
-4. Each result updates the niche's odds with Bayes' rule, using `TEST_LIKELIHOOD` (an assumption: P(pass | real) = 0.8, P(pass | not real) = 0.3). After 8 passed and followed-up tests, a shrunk personal multiplier corrects the engine's optimism for *you*. Only passes are ever followed up (kills never show traction), so the multiplier measures P(traction | pass).
-5. Monthly full-catalogue snapshots measure newcomer odds after the Apify rule change directly. The data is readable after ~180 days.
+3. For passes, record later whether the niche reached traction. Killed tests suggest up to 2 adjacent niches.
+4. Each result updates the niche's odds via Bayes' rule. After 8 passed and followed-up tests, a shrunk personal multiplier calibrates the engine for *you*.

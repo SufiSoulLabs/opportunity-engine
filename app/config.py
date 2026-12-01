@@ -176,11 +176,13 @@ TOP_K_STABILITY = 3
 # --------------------------------------------------------------------------
 # Validation tests (pre-registered kill criteria)
 # --------------------------------------------------------------------------
-KILL_SWITCH = {
-    "wordpress": ("Landing page + waitlist targeting the #1 complaint; drive ~300 visitors from "
-                  "the niche's search terms and the incumbents' support forums.",
+KILL_SWITCH = {   # ZERO CASH: every step uses free tools and free channels only (no ads, no paid tools)
+    "wordpress": ("Free landing page (GitHub Pages) + free waitlist form targeting the #1 complaint; get "
+                  "~300 visitors only from free channels: the incumbents' support forums, Reddit/communities, "
+                  "and posts on the niche's search terms. No ads.",
                   "Kill if < 5% waitlist conversion or < 3 pre-orders in 14 days."),
-    "apify": ("Publish an MVP Actor fixing the #1 gap (Apify has no review queue).",
+    "apify": ("Publish an MVP Actor fixing the #1 gap from a free Apify account (Apify has no review queue); "
+              "announce it only in free places (Apify Discord/forum, Reddit, GitHub README).",
               "Kill if < 20 unique users or < 3 repeat users in 14 days."),
 }
 # Scientific test loop (Camuffo et al. 2020 Mgmt Sci; 2024 SMJ: RCTs, 875 startups).
@@ -198,3 +200,39 @@ MAX_PIVOTS_SUGGESTED = 2      # RCT finding: 1-2 focused pivots beat 0 or many
 
 # Optional LLM (only used for reading reviews + writing prose, never for scores)
 LLM_MODEL = "gemini-2.5-flash"
+
+# --------------------------------------------------------------------------
+# v4: Validation, Pandora's-box search (Weitzman 1979), Exit value (Acquire.com)
+# --------------------------------------------------------------------------
+# Small SaaS median acquisition multiple: 3.9x annual profit in 2024 & 2025 (Acquire.com Jan 2026
+# Multiples Report). ASSUMPTION for this specific user's future exit; margin ~85% solo software.
+EXIT_PROFIT_MULTIPLE = (3.0, 3.9, 5.0)
+EXIT_PROFIT_MARGIN = 0.85
+
+# Weitzman (1979) Pandora's-box search: zero cash spent, so the cost of one 14-day test is purely
+# the opportunity cost of one test slot = median niche E[MRR] * SLOT_COST_FACTOR (scaled relative to
+# the landscape so wide-upside niches beat dull safe ones without requiring a dollar wage input).
+PANDORA_SLOT_COST_FRAC = 1.0
+
+# Time-travel test (T3): rebuild wordpress.org as of T0 from Internet Archive snapshots and score
+# against real newcomer outcomes over [T0, T1).
+TIMETRAVEL = {
+    "t0": "2024-11-15",
+    "t1": "2025-11-15",
+    "fetch_top": 1200,       # ~60 niches (20 listings/niche), fast enough for a polite archive pass
+    "momentum_top": 350,     # top-4 per niche need 6-month-earlier installs for momentum
+    "momentum_days": 180,
+}
+WAYBACK_CONCURRENCY = 2
+
+# Validation thresholds (T1-T5)
+VALIDATION = {
+    "synthetic_min_spearman": 0.60,
+    "placebo_trials": 200,
+    "placebo_max_fpr": 0.10,
+    "stability_seeds": 5,
+    "stability_min_jaccard": 0.60,
+    "audit_sample": 30,
+    "audit_min_match": 0.95,
+}
+

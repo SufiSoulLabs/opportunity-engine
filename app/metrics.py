@@ -253,7 +253,8 @@ def apply_gates(niche: Niche, platform: str) -> list[str]:
     return failed
 
 
-def apply_cohort_gates(niche: Niche, platform: str, platform_median_demand: float) -> None:
+def apply_cohort_gates(niche: Niche, platform: str, platform_median_demand: float,
+                       owner_hurts: Optional[bool] = None) -> None:
     """Closed niche = many recent entrants and none broke through. Untested = few tried."""
     c = niche.metrics.get("cohort")
     if not c:
@@ -263,14 +264,16 @@ def apply_cohort_gates(niche: Niche, platform: str, platform_median_demand: floa
     recent_owner = c.get("owner_recent") or []
     roadmap = niche.metrics.get("owner_roadmap_terms") or []
     niche.metrics["owner_hazard"] = bool(recent_owner or roadmap)
+    cut_note = (". Store data confirms owner entry hurts newcomers; durability is cut"
+                if owner_hurts is not False else
+                ". Flag only (no durability cut — store data shows no clear harm to newcomers yet)")
     if recent_owner:
         niche.flags.insert(0, f"Platform owner entered recently: {recent_owner[0]['title']}"
                               + (f" (added {recent_owner[0]['added']})" if recent_owner[0].get("added") else "")
                               + (f" +{len(recent_owner) - 1} more" if len(recent_owner) > 1 else "")
-                              + ". Owners tend to enter popular niches, and incumbents then lose share. Durability is cut")
+                              + cut_note)
     elif roadmap:
-        niche.flags.insert(0, f"On the platform owner's roadmap ({', '.join(roadmap)}). Expect an official "
-                              "version; durability is cut")
+        niche.flags.insert(0, f"On the platform owner's roadmap ({', '.join(roadmap)})" + cut_note)
     if (c.get("expected", 0) >= config.CLOSED_NICHE["min_expected"]
             and c.get("obs", c["successes"]) <= config.CLOSED_NICHE["max_successes"]):
         niche.gates_failed.append(f"Closed: {c['successes']}/{c['entrants']} recent entrants reached "

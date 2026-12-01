@@ -15,6 +15,7 @@
     <div class="wrap topbar-inner">
       <a class="brand" href="/" id="brand-link"><span class="brand-mark" aria-hidden="true">◐</span> Opportunity Engine</a>
       <nav class="topnav">
+        <button class="link-btn" id="accuracy-btn" type="button">Accuracy</button>
         <button class="link-btn" id="tests-btn" type="button">My tests</button>
         <button class="link-btn" id="history-btn" type="button">Past runs</button>
         <button class="link-btn" id="method-btn" type="button">Method</button>
@@ -86,14 +87,15 @@
       <li><b>Measure.</b> Total demand, momentum (download trend or recent-user ratio compared with the platform median), the number of quality incumbents, how much demand is displaceable, how concentrated the niche is, and how much demand sits on abandoned listings.</li>
       <li><b>Gate.</b> Kill any niche that is too small, shrinking, or already saturated by quality incumbents. Also kill niches that a solo builder with no capital can't enter (payments, banking, licensing), and niches led by the official product of the brand they integrate with. A strength in one area cannot make up for a failed gate.</li>
       <li><b>Entrant track record.</b> Every listing added in the last 2 years is assigned to a niche, including the failures with ~0 users (wordpress.org: the full ~80k directory; Apify: long-tail search plus creation dates). Success means ≥1,000 active installs (WordPress) or ≥100 monthly users (Apify). Only <b>newcomers</b> count: entrants from the platform owner or from authors who already had an established listing are excluded. Each niche is scored by observed vs. expected successes for its entrants' ages, so niches aren't flattered by having older entrants. <b>Closed</b>: an average niche would have produced ≥3 successes, but this one produced none. <b>White space</b>: high demand but fewer than 5 recent entrants. It passes, flagged, with lower confidence.</li>
-      <li><b>Backtest.</b> The 2–4-year-old cohort predicts which recent entrants succeed, compared with an age-only baseline. The shrinkage setting is picked on one half of the niches and scored on the other half, repeated 10 times, so it never grades its own homework. A 1,000-draw bootstrap over niches gives a 90% interval. Niche history is only trusted if the whole interval is above zero. Otherwise the odds stay at the platform average and the report says so.</li>
+      <li><b>Backtest.</b> The 2–4-year-old cohort predicts which recent entrants succeed, compared with an age-only baseline. The shrinkage setting is picked on one half of the niches and scored on the other half, repeated 10 times, so it never grades its own homework. A 1,000-draw bootstrap over niches gives a 90% interval, plus Murphy's split into <b>reliability</b> (are probabilities honest?) and <b>resolution</b> (can it separate niches?). Niche history is only trusted if the whole interval is above zero.</li>
       <li><b>Coverage.</b> The report shows how much of the catalogue was actually read against what the platform reports. When Apify leaves out 30-day users, the value is filled from the 7- or 90-day figure. Listings with no usage data at all are dropped and counted, never treated as zero.</li>
-      <li><b>Platform owner.</b> If the platform owner (Automattic/WordPress.org, Apify) shipped a listing in the niche in the last 2 years, or the niche is on its public roadmap (MCP, AI client…), the niche is flagged and its durability is cut by 25–50%. Research on Amazon and Google Play found owners enter the most popular niches, and independents there lose share (Zhu &amp; Liu 2018; Wen &amp; Zhu 2019).</li>
+      <li><b>Platform owner (measured, not guessed).</b> Research is split: Amazon/Google Play studies found owner entry hurt small makers (Zhu &amp; Liu 2018; Wen &amp; Zhu 2019), while Google Photos boosted them (Foerderer et al. 2018). So the engine measures before-vs-after newcomer success around past owner entries on this store. Durability is cut only if the store's own data shows harm; otherwise it stays a neutral flag.</li>
       <li><b>Rule change.</b> Since 19 Nov 2026, Apify Store search hides new low-usage Actors in crowded categories (social media, Google, e-commerce, app stores, business data, news). Past newcomer odds no longer apply there, so those niches are <b>removed</b>, not just flagged. A monthly full-catalogue snapshot tracks how post-change newcomers actually do.</li>
-      <li><b>EV.</b> Expected MRR = odds of traction × the demand recent winners actually reached (capped by what's displaceable) × momentum<sup>0.5</sup> × revenue per user × durability, simulated 4,000 times. Niches are ranked by the <b>P25</b>. Odds and "MRR if it works" are also shown separately.</li>
+      <li><b>EV &amp; sale value.</b> Expected MRR = odds of traction × the demand recent winners actually reached (capped by what's displaceable) × momentum<sup>0.5</sup> × revenue per user × durability, simulated 4,000 times. Sale value if it works assumes Acquire.com's 2024–2025 median of 3.9× annual profit (assumption).</li>
+      <li><b>Which niche to test next (Pandora's box).</b> Because each 14-day test costs your time (zero cash), the best box to peek into isn't always the highest average — it's the niche with the highest <b>Weitzman reservation value</b> (Weitzman 1979): wide-upside niches move up because a failed test costs only 2 weeks while a hit keeps paying.</li>
       <li><b>Explain.</b> Recent negative reviews of the incumbents are grouped into complaint themes. If an LLM is enabled, it reads the review text only and never sets numbers.</li>
-      <li><b>Test like a scientist.</b> “Start 14-day test” writes down a theory, a hypothesis, one number, and a pass mark, then locks the card with a hash. The verdict is computed from that pass mark, not chosen afterwards. Each result updates the niche's odds (Bayes). After 8 passed tests with a traction follow-up, the engine learns how optimistic it is for <i>you</i>. Pre-registered, theory-driven tests made founders measurably better at killing bad ideas early (Camuffo et al., 2020; 2024).</li>
-      <li><b>Learn.</b> Every run saves a snapshot, so repeat runs can measure real growth.</li>
+      <li><b>Test like a scientist.</b> “Start 14-day test” writes down a theory, a hypothesis, one number, and a pass mark, then locks the card with a hash. The verdict is computed from that pass mark, not chosen afterwards. Each result updates the niche's odds (Bayes). After 8 passed tests with a traction follow-up, the engine learns how optimistic it is for <i>you</i> (Camuffo et al., 2020; 2024).</li>
+      <li><b>Accuracy tests.</b> Open <b>Accuracy</b> to see six checks: a fake known-answer marketplace, 200 shuffled-data placebos, a Nov 2024 → Nov 2025 time machine vs simple rules (if a simple rule wins, it becomes the default), seed stability, live data audit, and a hash-locked forward forecast ledger.</li>
     </ol>
     <p class="muted small"><span class="tag tag-measured">measured</span> comes from platform data. <span class="tag tag-assume">assumption</span> is a parameter in <code>config.py</code> that calibration should refit.</p>
   </dialog>
@@ -126,6 +128,12 @@
     <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
     <h2>My tests</h2>
     <div id="tests-body"></div>
+  </dialog>
+
+  <dialog id="accuracy-dialog" class="dialog dialog-wide">
+    <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
+    <h2>Does this process actually work?</h2>
+    <div id="accuracy-body"></div>
   </dialog>
 
   <script src="/static/app.js"></script>

@@ -9,6 +9,7 @@ from typing import Callable, Optional
 
 import httpx
 
+from .. import clock
 from ..models import Listing
 
 API = "https://api.wordpress.org/plugins/info/1.2/"
@@ -188,7 +189,7 @@ async def recent_reviews(slugs: list[str]) -> dict[str, list[dict]]:
 def days_since(dt: Optional[datetime]) -> Optional[int]:
     if not dt:
         return None
-    return (datetime.now(timezone.utc) - dt).days
+    return (clock.now() - dt).days
 
 
 CRAWL_STATS: dict = {}   # coverage of the last full-directory load (diagnostics)

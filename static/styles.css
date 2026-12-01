@@ -215,6 +215,18 @@ table.data tr:hover td { background: var(--paper); }
 .thead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .tact { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
 .tact input { font: 14px var(--sans); border: 1px solid var(--rule); border-radius: 8px; padding: 7px 10px; background: var(--paper); color: var(--ink); width: 160px; }
+.dialog-wide { max-width: 820px; }
+.acc-table { margin-top: 10px; }
+.acc-h { font: 500 12px var(--sans); text-transform: uppercase; letter-spacing: .07em; color: var(--ink-3); margin: 20px 0 6px; }
+.tt-chart { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 12px; background: var(--paper); }
+.tt-row { display: grid; grid-template-columns: 200px 1fr 195px; gap: 12px; align-items: center; font-size: 13px; }
+.tt-lbl { color: var(--ink); font-weight: 500; }
+.tt-track { position: relative; height: 18px; background: var(--card); border: 1px solid var(--rule); border-radius: 9px; }
+.tt-ref { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--ink-3); opacity: .6; }
+.tt-ci { position: absolute; top: 6px; height: 4px; background: var(--ink-3); opacity: .45; border-radius: 2px; }
+.tt-dot { position: absolute; top: 3px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: var(--ink); }
+.tt-dot.up { background: var(--green); }
+.tt-num { font-family: var(--mono); font-size: 12px; text-align: right; }
 
 @media (max-width: 860px) {
   .metrics { grid-template-columns: repeat(2, 1fr); }
@@ -226,6 +238,8 @@ table.data tr:hover td { background: var(--paper); }
   .diag > div { border-right: 0; border-bottom: 1px solid var(--rule); }
   .ev-split { grid-template-columns: 1fr; }
   .ev-split .times { display: none; }
+  .tt-row { grid-template-columns: 1fr; gap: 4px; }
+  .tt-num { text-align: left; }
   .head-right { grid-column: 1 / -1; flex-direction: row; justify-content: flex-start; align-items: center; flex-wrap: wrap; }
   .hero { padding-top: 44px; }
 }
