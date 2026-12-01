@@ -140,6 +140,16 @@ class PositioningReq(BaseModel):
     draft_text: str
 
 
+class LaunchAuditReq(BaseModel):
+    run_id: str
+    niche_label: str
+    app_name: str
+    tagline: str = ""
+    categories: list[str] = []
+    pricing_mode: str = "free_beachhead"
+    has_beachhead: Optional[bool] = None
+
+
 class DeepDiveReq(BaseModel):
     run_id: str
     niche_label: str
@@ -165,6 +175,13 @@ def _niche_from_run(run_id: str, label: str) -> tuple[dict, dict]:
     raise HTTPException(404, "niche not in this run's ranking")
 
 
+def _platform_has_beachhead(platform: str) -> bool:
+    return any(
+        t.get("traction_reached") == 1 or t.get("traction_reached") is True
+        for t in store.list_tests(platform)
+    )
+
+
 @app.get("/api/runs/{run_id}/blind")
 async def get_blind(run_id: str):
     run = store.get_run(run_id)
@@ -186,6 +203,15 @@ async def save_blind(run_id: str, req: BlindScoreReq):
     return {"scores": scores, "blend": calibration.blattberg_hoch_blend(run.get("ranked", []), scores)}
 
 
+@app.get("/api/runs/{run_id}/suites")
+async def get_suites(run_id: str):
+    from . import portfolio
+    run = store.get_run(run_id)
+    if not run:
+        raise HTTPException(404, "unknown run")
+    return portfolio.build_suites(run, store.list_tests(run["platform"]))
+
+
 @app.post("/api/tests/power")
 async def test_power(req: PowerReq):
     return calibration.test_power_evsi(req.p_prior, req.if_works_mrr, req.threshold, req.min_sample)
@@ -197,6 +223,40 @@ async def positioning(req: PositioningReq):
     _, n = _niche_from_run(req.run_id, req.niche_label)
     try:
         return positioning_score(n, req.draft_text)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/launch-recs")
+async def launch_recs(run_id: str, label: str):
+    from . import launch_optimizer
+    run, n = _niche_from_run(run_id, label)
+    plat = run["platform"]
+    dd = launch_optimizer.load_cached_deepdive(label, plat)
+    return {
+        "niche_label": label,
+        "platform": plat,
+        "has_beachhead": _platform_has_beachhead(plat),
+        "categories": launch_optimizer.recommend_categories(n, plat),
+        "blueprint": launch_optimizer.cold_start_blueprint(n, plat, dd),
+    }
+
+
+@app.post("/api/launch-audit")
+async def launch_audit(req: LaunchAuditReq):
+    from . import launch_optimizer
+    run, n = _niche_from_run(req.run_id, req.niche_label)
+    plat = run["platform"]
+    bh = _platform_has_beachhead(plat) if req.has_beachhead is None else bool(req.has_beachhead)
+    try:
+        return launch_optimizer.audit_listing(
+            n, plat,
+            app_name=req.app_name,
+            tagline=req.tagline,
+            categories=req.categories,
+            pricing_mode=req.pricing_mode,
+            has_beachhead=bh,
+        )
     except ValueError as e:
         raise HTTPException(400, str(e))
 

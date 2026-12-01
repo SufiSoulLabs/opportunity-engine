@@ -1068,3 +1068,196 @@ def test_v56_api_endpoints_blind_and_power(tmp_db):
     assert r2.status_code == 200 and r2.json()["scores"]["forms · contact"] == 5
     r3 = client.post("/api/tests/power", json={"p_prior": 0.05, "if_works_mrr": 4000, "threshold": 5, "min_sample": 60})
     assert r3.status_code == 200 and r3.json()["verdict"] == "STRONG TEST"
+
+
+def _v60_sample_niche(label="time tracking · resource · capacity", lane="safe_entry", build="FAST", mrr=2500.0, rank=1):
+    return {
+        "label": label,
+        "keywords": [w.strip() for w in label.split("·")],
+        "metrics": {
+            "lane": lane,
+            "buildability": build,
+            "contestability": "HIGH CONTESTABILITY",
+            "measured_price_25u": 45.0,
+            "price_min_25u": 25.0,
+            "price_max_25u": 110.0,
+            "leader": {"title": "Tempo Planner - Resource Management"},
+            "cohort": {"winners": [{"title": "Capacity Tracker for Jira Cloud", "demand": 400}]},
+        },
+        "ev": {"rank": rank, "odds_p50": 0.06, "if_works_mrr_p50": mrr, "mrr_p25": 120.0},
+        "unmet_needs": {
+            "themes": [{"theme": "slow bloated UI", "share": 0.4}],
+            "workarounds": {"count": 2, "quotes": ["We export sprint capacity to Google Sheets every Monday."]},
+        },
+        "competitors": [
+            {"title": "Tempo Planner - Resource Management", "url": "https://marketplace.atlassian.com/apps/1211881/tempo-planner", "demand": 6000},
+            {"title": "BigPicture - Project Management", "url": "https://marketplace.atlassian.com/apps/1212259/bigpicture", "demand": 5000},
+            {"title": "Generic Resource Helper", "url": "https://marketplace.atlassian.com/apps/999/generic", "demand": 150},
+        ],
+    }
+
+
+def test_v60_recommend_categories_all_platforms():
+    from app import launch_optimizer
+    n = _v60_sample_niche()
+    r_atl = launch_optimizer.recommend_categories(n, "atlassian")
+    assert r_atl["target_min"] == 2 and r_atl["target_max"] == 3
+    assert len(r_atl["recommended"]) >= 2
+
+    r_ap = launch_optimizer.recommend_categories({"label": "lead · email · b2b", "keywords": ["lead", "email", "b2b"], "competitors": []}, "apify")
+    assert r_ap["recommended"][0]["name"] == "LEAD_GENERATION"
+
+
+def test_v60_audit_listing_penalizes_cold_paid_single_cat_and_rewards_strong_launch():
+    from app import launch_optimizer
+    n = _v60_sample_niche()
+
+    weak = launch_optimizer.audit_listing(
+        n, "atlassian",
+        app_name="MyTool",
+        tagline="A tool for Jira.",
+        categories=["Time tracking"],
+        pricing_mode="paid_only",
+        has_beachhead=False,
+    )
+    assert weak["score"] < 55
+    assert weak["verdict"] == "FIX HIGH-LEVERAGE GAPS"
+    chk_map = {c["id"]: c for c in weak["checks"]}
+    assert chk_map["pricing"]["status"] == "fail"
+    assert chk_map["surface"]["status"] in ("warn", "fail")
+
+    strong = launch_optimizer.audit_listing(
+        n, "atlassian",
+        app_name="SprintCap — Jira Sprint Capacity & Resource Planner",
+        tagline="Instant auto-save sprint capacity and team resource planning grid for Jira Cloud, replacing Monday Google Sheets workarounds in under 2 minutes.",
+        categories=["Time tracking", "Project management", "Reports"],
+        pricing_mode="free_beachhead",
+        has_beachhead=False,
+    )
+    assert strong["score"] >= 85
+    assert strong["verdict"] == "READY TO SHIP"
+    smap = {c["id"]: c for c in strong["checks"]}
+    assert smap["pricing"]["status"] == "pass"
+    assert smap["subtitle"]["status"] == "pass"
+    assert smap["surface"]["status"] == "pass"
+
+    # Paid-only becomes PASS once the builder already has an active beachhead
+    warm_paid = launch_optimizer.audit_listing(
+        n, "atlassian",
+        app_name="SprintCap — Jira Sprint Capacity & Resource Planner",
+        tagline="Instant auto-save sprint capacity and team resource planning grid for Jira Cloud, replacing Monday Google Sheets workarounds in under 2 minutes.",
+        categories=["Time tracking", "Project management"],
+        pricing_mode="paid_only",
+        has_beachhead=True,
+    )
+    assert {c["id"]: c for c in warm_paid["checks"]}["pricing"]["status"] == "pass"
+
+
+def test_v60_audit_flags_free_info_trap_tagline():
+    from app import launch_optimizer
+    n = _v60_sample_niche()
+    res = launch_optimizer.audit_listing(
+        n, "atlassian",
+        app_name="SprintCap — Jira Capacity Planner",
+        tagline="A complete how to tutorial and free pdf download guide for Jira sprint capacity management and resource planning teams.",
+        categories=["Time tracking", "Project management"],
+        pricing_mode="free_beachhead",
+    )
+    tchk = next(c for c in res["checks"] if c["id"] == "tagline")
+    assert tchk["status"] == "warn"
+    assert "Free-Info Trap" in tchk["label"]
+
+
+def test_v60_cold_start_blueprint_uses_live_jac_and_is_tos_clean():
+    from app import launch_optimizer
+    n = _v60_sample_niche()
+    fake_dd = {
+        "queries": [{"query": "jira sprint capacity planner", "verdict": "OPEN WEDGE"}],
+        "pain": {
+            "jac_tickets": [
+                {"key": "JRACLOUD-2780", "summary": "Native team capacity per sprint", "votes": 545, "status": "Gathering Interest", "url": "https://jira.atlassian.com/browse/JRACLOUD-2780"}
+            ]
+        },
+    }
+    bp = launch_optimizer.cold_start_blueprint(n, "atlassian", fake_dd)
+    lu = bp["lead_user_method"]
+    assert lu["has_live_threads"] is True
+    assert lu["targets"][0]["source"] == "Atlassian JAC"
+    assert "JRACLOUD-2780" in lu["outreach_template"]
+    rc = bp["review_cliff_spec"]
+    assert "zero incentives" in rc["trigger_spec"].lower()
+    assert "zero rating-gating" in rc["trigger_spec"].lower()
+
+
+def test_v60_portfolio_suites_clusters_agile_persona_and_orders_beachhead():
+    from app import portfolio
+    run = {
+        "platform": "atlassian",
+        "ranked": [
+            _v60_sample_niche("poker · planning · estimation", lane="safe_entry", build="FAST", mrr=1800.0, rank=7),
+            _v60_sample_niche("time tracking · resource · capacity", lane="safe_entry", build="MEDIUM", mrr=6200.0, rank=11),
+            _v60_sample_niche("dependency · links · dependencies", lane="safe_entry", build="FAST", mrr=3100.0, rank=12),
+            _v60_sample_niche("test · testing · qa", lane="caution", build="HEAVY", mrr=5000.0, rank=1),
+        ],
+    }
+    out = portfolio.build_suites(run, tests=[])
+    assert out["has_beachhead"] is False
+    assert len(out["suites"]) >= 1
+    agile = out["suites"][0]
+    assert agile["id"] == "agile_delivery"
+    assert agile["safe_count"] == 3
+    # Shot #1 should pick FAST 1-2d Safe Entry (poker, rank 7), and Shot #2 should pick highest MRR (time tracking)
+    assert agile["sequence"][0]["label"] == "poker · planning · estimation"
+    assert "Free Beachhead" in agile["sequence"][0]["role"]
+    assert agile["sequence"][1]["label"] == "time tracking · resource · capacity"
+    assert "Paid Expansion" in agile["sequence"][1]["role"]
+
+    # When a traction-reached beachhead test exists, has_beachhead flips True
+    out_bh = portfolio.build_suites(run, tests=[{"platform": "atlassian", "traction_reached": 1}])
+    assert out_bh["has_beachhead"] is True
+    assert out_bh["beachhead_count"] == 1
+
+
+def test_v60_api_endpoints_suites_recs_and_launch_audit(tmp_db):
+    from fastapi.testclient import TestClient
+    from app import main, store
+    run_payload = {
+        "run_id": "r60",
+        "platform": "atlassian",
+        "ranked": [
+            _v60_sample_niche("poker · planning · estimation", lane="safe_entry", build="FAST", mrr=1800.0, rank=1),
+            _v60_sample_niche("time tracking · resource · capacity", lane="safe_entry", build="MEDIUM", mrr=6200.0, rank=2),
+        ],
+    }
+    store.save_run("r60", "https://marketplace.atlassian.com", "atlassian", "Atlassian Cloud", 100, run_payload)
+    client = TestClient(main.app)
+
+    rs = client.get("/api/runs/r60/suites")
+    assert rs.status_code == 200
+    assert rs.json()["suites"][0]["id"] == "agile_delivery"
+
+    rr = client.get("/api/launch-recs", params={"run_id": "r60", "label": "time tracking · resource · capacity"})
+    assert rr.status_code == 200
+    assert rr.json()["categories"]["target_min"] == 2
+    assert "outreach_template" in rr.json()["blueprint"]["lead_user_method"]
+
+    ra = client.post("/api/launch-audit", json={
+        "run_id": "r60",
+        "niche_label": "time tracking · resource · capacity",
+        "app_name": "SprintCap — Jira Sprint Capacity Planner",
+        "tagline": "Fast auto-save sprint capacity and team workload planning grid for Jira Cloud teams without spreadsheet exports.",
+        "categories": ["Time tracking", "Project management"],
+        "pricing_mode": "free_beachhead",
+    })
+    assert ra.status_code == 200
+    assert ra.json()["score"] >= 80
+    assert ra.json()["verdict"] == "READY TO SHIP"
+
+    # Backward compatibility of /api/positioning
+    rp = client.post("/api/positioning", json={
+        "run_id": "r60",
+        "niche_label": "time tracking · resource · capacity",
+        "draft_text": "SprintCap — Jira Sprint Capacity Planner",
+    })
+    assert rp.status_code == 200 and "distinctiveness" in rp.json()
+

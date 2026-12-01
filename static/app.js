@@ -119,15 +119,194 @@
         } catch (_) {}
       }
     }));
-    $("#cards").querySelectorAll("[data-pos-run]").forEach((b) => b.addEventListener("click", async () => {
-      const box = b.closest(".pos-box"), inp = box.querySelector("input"), out = box.querySelector(".pos-out");
-      out.textContent = "Scoring…";
-      const r = await fetch("/api/positioning", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ run_id: current.run_id, niche_label: b.dataset.posRun, draft_text: inp.value }) });
+    $("#cards").querySelectorAll(".launch-det").forEach((det) => wireLaunchDrawer(det, res));
+  }
+
+  function renderBlueprintHtml(bp) {
+    if (!bp) return "";
+    const lu = bp.lead_user_method || {};
+    const rc = bp.review_cliff_spec || {};
+    const targetsHtml = (lu.targets || []).length
+      ? `<ul class="dd-threads">${lu.targets.map((t) => `<li><span><b>${esc(t.source)}</b>: ${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.title)}</a>` : esc(t.title)}</span><span class="tag tag-measured">${esc(t.signal)}</span></li>`).join("")}</ul>`
+      : `<p class="muted small" style="margin:0">${esc(lu.fallback_hint || "")}</p>`;
+    return `
+      <div class="bp-box">
+        <h4>Lead-User Co-Build Pack <span class="tag tag-measured">von Hippel MIT</span></h4>
+        <p class="small" style="margin:0">${esc(lu.goal || "")}</p>
+        ${targetsHtml}
+        <div class="copy-box">${esc(lu.outreach_template || "")}</div>
+        <div><button type="button" class="btn-ghost" data-copy-outreach>Copy outreach message</button></div>
+      </div>
+      <div class="bp-box">
+        <h4>3-Review Cold-Start Cliff Spec <span class="tag tag-assume">TOS-clean · Steam 4.1× prompt</span></h4>
+        <p class="small" style="margin:0"><b>Measured cliff:</b> ${esc(rc.measured_cliff || "")}</p>
+        <p class="small" style="margin:0"><b>Trigger rule:</b> ${esc(rc.trigger_spec || "")}</p>
+        <p class="small muted" style="margin:0">${esc(rc.reply_rule || "")} ${esc(rc.honesty_note || "")}</p>
+      </div>
+      <div class="bp-box">
+        <h4>30-Day Release Cadence</h4>
+        <ol class="next" style="margin:0">${(bp.cadence_30d || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ol>
+      </div>`;
+  }
+
+  function wireLaunchDrawer(det, res) {
+    const label = det.dataset.launchDet;
+    const box = det.querySelector(".launch-box");
+    const chipsEl = box.querySelector(".cat-chips");
+    const customCat = box.querySelector("[data-la-custom-cat]");
+    const nameIn = box.querySelector("[data-la-name]");
+    const tagIn = box.querySelector("[data-la-tagline]");
+    const priceSel = box.querySelector("[data-la-price]");
+    const runBtn = box.querySelector("[data-la-run]");
+    const outEl = box.querySelector(".la-out");
+    const bpEl = box.querySelector(".la-bp");
+    let loaded = false;
+    let hasBeachhead = false;
+
+    const bindCopy = (root) => {
+      root.querySelectorAll("[data-copy-outreach]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const txt = btn.closest(".bp-box").querySelector(".copy-box").textContent;
+          try { await navigator.clipboard.writeText(txt); btn.textContent = "Copied!"; setTimeout(() => { btn.textContent = "Copy outreach message"; }, 1600); }
+          catch (_) { btn.textContent = "Select text above to copy"; }
+        });
+      });
+    };
+
+    det.addEventListener("toggle", async () => {
+      if (!det.open || loaded || !res.run_id) return;
+      loaded = true;
+      chipsEl.innerHTML = `<span class="muted small">Loading winner shelves…</span>`;
+      try {
+        const r = await fetch(`/api/launch-recs?run_id=${encodeURIComponent(res.run_id)}&label=${encodeURIComponent(label)}`);
+        if (!r.ok) throw new Error("failed");
+        const d = await r.json();
+        hasBeachhead = !!d.has_beachhead;
+        const recs = (d.categories && d.categories.recommended) || [];
+        const backup = (d.categories && d.categories.backup) || [];
+        const allChips = [...recs, ...backup];
+        chipsEl.innerHTML = `<span class="muted small">Target ${esc((d.categories && d.categories.kind) || "categories")} (${d.categories.target_min}–${d.categories.target_max}):</span>` +
+          allChips.map((c, idx) => `<button type="button" class="cat-chip ${idx < (d.categories.target_max || 3) ? "on" : ""}" data-cat-val="${esc(c.name)}" title="${c.winner_hits ? `${c.winner_hits} winner hits` : `${c.app_hits} niche hits`}">${esc(c.name)}</button>`).join("");
+        chipsEl.querySelectorAll(".cat-chip").forEach((ch) => ch.addEventListener("click", () => ch.classList.toggle("on")));
+        if (bpEl && d.blueprint) {
+          bpEl.innerHTML = renderBlueprintHtml(d.blueprint);
+          bindCopy(bpEl);
+        }
+      } catch (_) {
+        chipsEl.innerHTML = `<span class="muted small">Enter 2–3 target categories below.</span>`;
+      }
+    });
+
+    runBtn.addEventListener("click", async () => {
+      const selected = Array.from(chipsEl.querySelectorAll(".cat-chip.on")).map((c) => c.dataset.catVal);
+      if (customCat && customCat.value.trim()) {
+        customCat.value.split(",").map((s) => s.trim()).filter(Boolean).forEach((s) => {
+          if (!selected.includes(s)) selected.push(s);
+        });
+      }
+      outEl.innerHTML = `<span class="muted small">Auditing listing architecture…</span>`;
+      const r = await fetch("/api/launch-audit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          run_id: res.run_id,
+          niche_label: label,
+          app_name: nameIn.value,
+          tagline: tagIn.value,
+          categories: selected,
+          pricing_mode: priceSel.value,
+          has_beachhead: hasBeachhead,
+        }),
+      });
       const d = await r.json();
-      if (!r.ok) { out.textContent = d.detail || "Couldn't score"; return; }
-      out.innerHTML = `Similarity to top winners <b>${(d.sim_top * 100).toFixed(0)}%</b> · to typical listings <b>${(d.sim_typical * 100).toFixed(0)}%</b> · distinctiveness <b>${d.distinctiveness >= 0 ? "+" : ""}${(d.distinctiveness * 100).toFixed(0)}%</b><br>${esc(d.verdict)}`;
-    }));
+      if (!r.ok) { outEl.innerHTML = `<p class="error-inline">${esc(d.detail || "Audit failed")}</p>`; return; }
+      const vCls = d.verdict === "READY TO SHIP" ? "tag-high" : d.verdict === "TUNE BEFORE LAUNCH" ? "tag-assume" : "tag-low";
+      outEl.innerHTML = `
+        <div class="audit-head">
+          <div><span class="audit-score">${d.score}/100</span> <span class="tag ${vCls}">${esc(d.verdict)}</span></div>
+          <span class="muted small">Ex-ante controllable score only</span>
+        </div>
+        <ul class="audit-checks">${(d.checks || []).map((c) => `
+          <li class="st-${esc(c.status)}">
+            <div class="audit-row"><b>${esc(c.label)}</b><span><span class="tag tag-measured">${esc(c.causal_tag)}</span> <b>${c.points}/${c.max_points}</b></span></div>
+            <span class="muted">${esc(c.detail)}</span>
+          </li>`).join("")}</ul>
+        <p class="muted small" style="margin:4px 0 0">${esc(d.honesty_note || "")}</p>`;
+      if (bpEl && d.blueprint) {
+        bpEl.innerHTML = renderBlueprintHtml(d.blueprint);
+        bindCopy(bpEl);
+      }
+    });
+  }
+
+  function jumpToNiche(label, res) {
+    const target = (res.ranked || []).find((n) => n.label === label);
+    if (!target) return;
+    let cardEl = $("#cards").querySelector(`[data-niche-card="${CSS.escape(label)}"]`);
+    if (!cardEl) {
+      const targetLane = target.metrics && target.metrics.lane;
+      if (targetLane && targetLane !== activeLane) {
+        renderCards(res, targetLane);
+        cardEl = $("#cards").querySelector(`[data-niche-card="${CSS.escape(label)}"]`);
+      }
+    }
+    if (!cardEl) {
+      // Niche is ranked beyond top-8 in its lane; render it cleanly at top of #cards
+      const lo = Math.max(1, target.ev.mrr_p10 || 1);
+      const hi = Math.max(lo * 2, target.ev.mrr_p90 || lo * 2);
+      $("#cards").insertAdjacentHTML("afterbegin", card(target, res, lo, hi, target.ev.tier || ""));
+      cardEl = $("#cards").querySelector(`[data-niche-card="${CSS.escape(label)}"]`);
+      if (cardEl) {
+        cardEl.querySelectorAll("[data-start-test]").forEach((b) => b.addEventListener("click", startTest));
+        cardEl.querySelectorAll("[data-deepdive]").forEach((b) => b.addEventListener("click", () => runDeepDive(b)));
+        cardEl.querySelectorAll(".launch-det").forEach((det) => wireLaunchDrawer(det, res));
+      }
+    }
+    if (cardEl) {
+      cardEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      const det = cardEl.querySelector(".launch-det");
+      if (det && !det.open) det.open = true;
+    }
+  }
+
+  function renderSuitesPanel(data, res) {
+    const panel = $("#suites-panel");
+    const body = $("#suites-body");
+    const count = $("#suites-count");
+    if (!panel || !body) return;
+    if (!data || !data.suites || !data.suites.length) {
+      panel.classList.add("hidden");
+      return;
+    }
+    panel.classList.remove("hidden");
+    if (count) count.textContent = `${data.suites.length} persona suite${data.suites.length === 1 ? "" : "s"}`;
+    const bhTag = data.has_beachhead
+      ? `<span class="tag tag-high">Beachhead active (${data.beachhead_count})</span>`
+      : `<span class="tag tag-assume">0 beachheads yet · start Free</span>`;
+    body.innerHTML = `
+      <div class="suites-status">
+        <span>${bhTag} ${esc(data.beachhead_status || "")}</span>
+      </div>
+      <div class="suites-grid">${data.suites.map((s) => `
+        <div class="suite-card">
+          <div class="suite-head">
+            <h4>${esc(s.persona)}</h4>
+            <span class="muted small">${s.safe_count} Safe Entry · ${s.fast_build_count} 1–2d build</span>
+          </div>
+          <p class="muted small" style="margin:0"><b>Surface:</b> ${esc(s.surface)} · ${esc(s.cross_promo)}</p>
+          <ol class="suite-seq">${s.sequence.map((st, idx) => `
+            <li>
+              <div class="suite-step">
+                <span class="suite-role ${idx === 0 ? "bh" : ""}">${esc(st.role)} · #${st.rank} · ${esc(st.build_tier)}</span>
+                <b>${esc(st.label)}</b>
+                <span class="muted small">${esc(st.pricing_hint)}</span>
+              </div>
+              <button type="button" class="btn-ghost" data-jump-niche="${esc(st.label)}">Open</button>
+            </li>`).join("")}</ol>
+        </div>`).join("")}</div>
+      <p class="muted small" style="margin:0">${esc(data.evidence_note || "")}</p>`;
+    body.querySelectorAll("[data-jump-niche]").forEach((b) =>
+      b.addEventListener("click", () => jumpToNiche(b.dataset.jumpNiche, res)));
   }
 
   let latestBlend = null;
@@ -165,6 +344,7 @@
     activeLane = "all";
     $("#results").classList.remove("blind");
     if ($("#blend-panel")) $("#blend-panel").classList.add("hidden");
+    if ($("#suites-panel")) $("#suites-panel").classList.add("hidden");
     const ln = res.lanes || {};
     const laneBar = res.lanes
       ? `<div class="lane-bar" role="group" aria-label="Filter niches by entry lane">
@@ -206,6 +386,10 @@
         blindScores = d.scores || {};
         if (Object.keys(blindScores).length) renderCards(res, activeLane);
         renderBlendPanel(d.blend);
+      }).catch(() => {});
+      fetch(`/api/runs/${encodeURIComponent(res.run_id)}/suites`).then((r) => r.ok ? r.json() : null).then((d) => {
+        if (!d || current !== res) return;
+        renderSuitesPanel(d, res);
       }).catch(() => {});
     }
 
@@ -351,7 +535,7 @@
       : `<span class="tag tag-assume">revenue/user is an assumption</span>`;
     const bleedTag = un.bleeding_incumbents && un.sentiment_delta != null
       ? ` <span class="tag tag-low" title="Recent 180d rating ${un.recent_rating_180d}★ vs ${un.lifetime_rating}★ lifetime (${un.recent_reviews_180d} recent reviews)">Δ ${un.sentiment_delta.toFixed(1)}★ (180d)</span>` : "";
-    return `<article class="card">
+    return `<article class="card" data-niche-card="${esc(n.label)}">
       <div class="card-head">
         <div class="rank rank-wrap" title="${tierTip}">
           ${tierTxt ? `<span class="tag ${tierCls}">${esc(tierTxt)}</span>` : ""}
@@ -400,10 +584,25 @@
           ${winners(m.cohort, unit)}
           <h3>14-day validation test</h3>
           <div class="test"><p>${esc(pb.test || "")}</p><p class="kill">${esc(pb.kill || "")}</p></div>
-          <details><summary class="muted small" style="cursor:pointer;margin-top:10px">Check my listing copy (Rule 29 — Optimal Distinctiveness)</summary>
-            <div class="pos-box"><span class="muted small">Compare your draft title + tagline against top winners (aim high) vs typical listings (aim low).</span>
-              <div class="pos-row"><input type="text" placeholder="e.g. Sprint Capacity Grid for Jira — Fast auto-save team load planner"><button type="button" class="btn-ghost" data-pos-run="${esc(n.label)}">Score</button></div>
-              <div class="pos-out"></div></div></details>
+          <details class="launch-det" data-launch-det="${esc(n.label)}"><summary class="muted small" style="cursor:pointer;margin-top:10px">Launch &amp; Cold-Start Audit (v6.0 — Factors 2 &amp; 3 · Shelves, Pricing, Lead Users)</summary>
+            <div class="launch-box">
+              <div class="cat-chips"><span class="muted small">Open to load recommended winner shelves…</span></div>
+              <div class="launch-grid">
+                <input type="text" data-la-name placeholder="App Name — Exact Job Subtitle (e.g. SprintCap — Jira Sprint Capacity Planner)">
+                <select data-la-price aria-label="Entry pricing mode">
+                  <option value="free_beachhead">100% Free Beachhead (Shot #1)</option>
+                  <option value="freemium_10_free">Freemium (Free ≤10 users)</option>
+                  <option value="paid_only">Paid-only</option>
+                </select>
+              </div>
+              <textarea rows="2" data-la-tagline placeholder="Specific tagline (≥80 chars): what exact workflow pain this fixes, for whom, and how fast..."></textarea>
+              <div class="launch-grid">
+                <input type="text" data-la-custom-cat placeholder="Optional extra categories/tags (comma-separated)">
+                <button type="button" class="btn-ghost pass" data-la-run>Audit launch</button>
+              </div>
+              <div class="la-out"></div>
+              <div class="la-bp"></div>
+            </div></details>
           <details><summary class="muted small" style="cursor:pointer;margin-top:10px">If it passes: next 30 days</summary>
             <ol class="next">${(pb.if_pass_next_30d || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>
           ${n.my_tests ? `<div class="mytest"><span class="k">Your tests here</span> odds ${odds(n.my_tests.prior)} → <b>${odds(n.my_tests.posterior)}</b>
