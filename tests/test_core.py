@@ -1485,9 +1485,13 @@ def test_v90_api_arbitrage_endpoint(monkeypatch):
     async def fake_pd(**_kw):
         return []
 
+    async def fake_kb(**_kw):
+        return []
+
     monkeypatch.setattr(zoho_pipedrive, "load_hubspot_raw", fake_hs)
     monkeypatch.setattr(zoho_pipedrive, "fetch_zoho_crm", fake_zo)
     monkeypatch.setattr(zoho_pipedrive, "fetch_pipedrive", fake_pd)
+    monkeypatch.setattr(zoho_pipedrive, "fetch_pipedrive_kb_articles", fake_kb)
 
     client = TestClient(main.app)
     r = client.get("/api/arbitrage", params={"target": "both"})
@@ -1497,6 +1501,100 @@ def test_v90_api_arbitrage_endpoint(monkeypatch):
     assert len(body["gaps"]) == 1
     assert body["gaps"][0]["best_status"] == "wide_open"
     assert "zoho.com/partners" in body["gaps"][0]["pitch"]["partner_directory_url"]
+
+
+def test_v100_native_mirage_detector_catches_pipedrive_kb():
+    from app import arbitrage
+
+    pd_kb = [
+        {"slug": "how-can-i-duplicate-a-deal", "title": "How can i duplicate a deal", "url": "https://support.pipedrive.com/en/article/how-can-i-duplicate-a-deal"},
+        {"slug": "how-is-currency-converted-in-pipedrive", "title": "How is currency converted in pipedrive", "url": "https://support.pipedrive.com/en/article/how-is-currency-converted-in-pipedrive"},
+        {"slug": "custom-fields-formula-fields", "title": "Custom fields formula fields", "url": "https://support.pipedrive.com/en/article/custom-fields-formula-fields"},
+        {"slug": "exporting-data-from-pipedrive", "title": "Exporting data from pipedrive", "url": "https://support.pipedrive.com/en/article/exporting-data-from-pipedrive"},
+    ]
+    hs = [
+        {"name": "Deal Duplicator", "description": "Duplicating a Deal on HubSpot has never been easier.", "installs": 2085, "builtByHubSpot": False, "url": "https://hs/duper"},
+        {"name": "DoCurrencies Plugin", "description": "Updates HubSpot currency exchange rates every day.", "installs": 351, "builtByHubSpot": False, "url": "https://hs/fx"},
+        {"name": "Split Test Automation", "description": "Run A/B and multivariate split tests natively in HubSpot workflows.", "installs": 805, "builtByHubSpot": False, "url": "https://hs/split"},
+        {"name": "Workflow Data Format Actions", "description": "Clean and standardize text, date, and phone number data.", "installs": 551, "builtByHubSpot": False, "url": "https://hs/fmt"},
+    ]
+    res = arbitrage.find_crm_arbitrage(hs, [], [], target_store="pipedrive", pd_kb_articles=pd_kb, show_mirages=False)
+    titles = [g["workflow_title"] for g in res["gaps"]]
+    assert "Split Test Automation" in titles
+    assert "Workflow Data Format Actions" in titles
+    assert "Deal Duplicator" not in titles
+    assert "DoCurrencies Plugin" not in titles
+    assert res["summary"]["mirages_hidden"] == 2
+    assert res["summary"]["mirages_detected"] == 2
+
+    res_all = arbitrage.find_crm_arbitrage(hs, [], [], target_store="pipedrive", pd_kb_articles=pd_kb, show_mirages=True)
+    by_t = {g["workflow_title"]: g for g in res_all["gaps"]}
+    assert by_t["Deal Duplicator"]["pipedrive"]["native_check"]["risk"] == "NATIVE_MIRAGE"
+    assert by_t["Split Test Automation"]["pipedrive"]["native_check"]["risk"] == "CLEAR"
+
+
+def test_v100_churn_classifier_and_agency_portability():
+    from app import arbitrage
+
+    daily = arbitrage.classify_churn_profile("Workflow Data Format Actions", "Clean and standardize incoming phone numbers daily.")
+    one_off = arbitrage.classify_churn_profile("Portal Migration Suite", "One-time HubSpot portal migrator and bulk property upload.")
+    assert daily["profile"] == "DAILY_RECURRING" and daily["mult"] > 1.0
+    assert one_off["profile"] == "ONE_TIME_CHURN_TRAP" and one_off["mult"] < 1.0
+    assert "scheduled" in one_off["pivot_tip"].lower()
+
+    ap_good = arbitrage.assess_agency_and_portability("Portal Audit System", "Automated workflow audits across client portals.", ["crm_audit"])
+    ap_lock = arbitrage.assess_agency_and_portability("Show Line Items Association", "Reveal HubSpot line items association labels.", ["line_item"])
+    assert ap_good["agency_multiplier"] is True and ap_good["three_crm_portable"] is True
+    assert ap_lock["three_crm_portable"] is False
+
+
+def test_v100_wounded_incumbents_filters_external_saas_and_ranks_broken_utilities():
+    from app import arbitrage
+
+    zoho = [
+        {"id": "z1", "store": "zoho", "title": "Shopify for Zoho CRM", "tagline": "Sync Shopify orders.", "category": "Sales", "company": "shopify", "rating": 2.1, "num_ratings": 70, "pricing": "Free", "url": "https://z/1"},
+        {"id": "z2", "store": "zoho", "title": "Commission Management", "tagline": "Automatically calculate sales commissions in Zoho CRM.", "category": "Sales", "company": "zoho-corporation", "rating": 1.95, "num_ratings": 22, "pricing": "Free", "url": "https://z/2"},
+        {"id": "z3", "store": "zoho", "title": "Data Formatter for Zoho CRM", "tagline": "Format phone numbers and clean CRM fields.", "category": "Productivity", "company": "indie", "rating": 1.50, "num_ratings": 4, "pricing": "Free", "published_date": "2025-05-01", "url": "https://z/3"},
+        {"id": "z4", "store": "zoho", "title": "Checklist For Zoho CRM", "tagline": "Deal stage checklist inside Zoho CRM.", "category": "Productivity", "company": "zoho-corporation", "rating": 2.81, "num_ratings": 16, "pricing": "Free", "url": "https://z/4"},
+    ]
+    pipedrive = [
+        {"id": "p1", "store": "pipedrive", "title": "QuickBooks", "tagline": "Sync accounting invoices.", "category": "Accounting", "company": "Intuit", "rating": 3.5, "num_ratings": 360, "url": "https://p/1"},
+    ]
+    out = arbitrage.find_wounded_incumbents(zoho, pipedrive, target_store="both")
+    titles = [w["title"] for w in out]
+    assert "Shopify for Zoho CRM" not in titles
+    assert "QuickBooks" not in titles
+    assert "Commission Management" in titles
+    assert "Data Formatter for Zoho CRM" in titles
+    assert "Checklist For Zoho CRM" in titles
+    assert out[0]["title"] == "Commission Management"
+
+
+def test_v100_api_arbitrage_and_live_verify_endpoint(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    from app.adapters import zoho_pipedrive
+
+    async def fake_verify(q, limit=6):
+        return {
+            "query": q,
+            "kb_articles": [{"title": "Formatting Phone numbers using Deluge", "url": "https://help.zoho.com/kb/1", "summary": "Use Deluge code."}],
+            "community_threads": [{"title": "How to change the format for phone numbers?", "url": "https://help.zoho.com/comm/1", "comments": 64, "likes": 37, "views": 9000, "created": "2018-01-01", "type": "QUESTION", "workaround_cue": True, "snippet": "7 years waiting"}],
+        }
+
+    async def fake_kb(**_kw):
+        return [{"slug": "how-can-i-duplicate-a-deal", "title": "How can i duplicate a deal", "url": "https://support.pipedrive.com/en/article/how-can-i-duplicate-a-deal"}]
+
+    monkeypatch.setattr(zoho_pipedrive, "search_zoho_kb_and_community", fake_verify)
+    monkeypatch.setattr(zoho_pipedrive, "fetch_pipedrive_kb_articles", fake_kb)
+
+    client = TestClient(main.app)
+    r = client.get("/api/arbitrage/verify", params={"query": "duplicate deal", "store": "pipedrive"})
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["zoho_community"]) == 1 and body["zoho_community"][0]["comments"] == 64
+    assert len(body["pipedrive_kb"]) == 1 and "duplicate-a-deal" in body["pipedrive_kb"][0]["slug"]
+
 
 
 

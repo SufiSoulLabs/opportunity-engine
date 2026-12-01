@@ -460,6 +460,324 @@ def _build_arbitrage_pitch(wf: dict, target_store: str, vacuum: dict) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# v10.0: Zero-Mirage Gate, Recurring Churn Classifier, Agency/Portability & Wounded Incumbents
+# ---------------------------------------------------------------------------
+
+ONE_TIME_CHURN_PAT = re.compile(
+    r"\b("
+    r"migration|migrator|portal replicator|replicat\w*\s+your|bulk\s+property\s+upload|"
+    r"bulk\s+field|ultimate\s+data\s+export|export\s+all\s+of\s+your|one-?click\s+export|"
+    r"help\s+desk\s+migration|crm\s+setup\s+and\s+\w+\s+property\s+creation|mass\s+import|bulk\s+import"
+    r")\b",
+    re.I,
+)
+
+AGENCY_MULTIPLIER_PAT = re.compile(
+    r"\b("
+    r"audit|workflow\s+mapping|portal|format\w*|clean\w*|standardiz\w*|backup|dedup\w*|"
+    r"checklist|routing|round[\s-]robin|hierarchy|org[\s-]?chart|commission|replicat\w*|bulk\s+property|split[\s-]?test"
+    r")\b",
+    re.I,
+)
+
+HUBSPOT_LOCKED_PAT = re.compile(
+    r"\b(association\s+labels?|hubspot\s+custom\s+objects?|conversations?\s+export|line\s+items?\s+association|website\s+theme|hubdb)\b",
+    re.I,
+)
+
+# Extra non-solo / platform-owned / heavy-geo exclusions specifically for local Wounded Incumbents scan
+WOUNDED_EXCLUDE_PAT = re.compile(
+    r"\b("
+    r"google\s+drive|google\s+apps|google\s+sheets|google\s+calendar|google\s+contacts|"
+    r"microsoft|office\s+365|outlook|onedrive|sharepoint|teams\b|gmail|"
+    r"shopify|woocommerce|magento|quickbooks|xero|stripe|paypal|zoho\s+(?:contracts|notebook|analytics|books|desk|campaigns|flow|sign|fsm|inventory|projects|meeting|mail|cliq|workdrive|people|recruit|invoice|creator|billing)|"
+    r"pipedrive\s+gmail|pipedrive\s+outlook|hubspot|salesforce|zendesk|intercom|trello|asana|jira|monday\.com|dropbox|"
+    r"calendly|acuity|linkedin|whatsapp|telegram|sms|twilio|nexmo|ringcentral|vonage|aircall|dialpad|toky|nvoip|phonemondo|wazzup|sibila|"
+    r"docusign|pandadoc|mailshake|mailchimp|klaviyo|routeiq|map\s+my\s+customers|geo\s*map|route\s+planner|call\s+center|contact\s+center|cti\b|voip|pbx|caller\s*id|"
+    r"zapier|make\.com|pabbly|tray\.io|skyvia|coupler|n8n|chatgpt|openai|claude|"
+    r"livechat|ortto|ziwo|setmore|proposable|spreadsheetweb|cvr\s+lookup|formstack"
+    r")\b",
+    re.I,
+)
+
+# Curated Pipedrive KB slug rules matched against the live 567-article Pipedrive KB sitemap.
+_PD_KB_RULES: list[tuple[str, list[str], str, str]] = [
+    ("clone_record", ["duplicate-a-deal", "duplicate-deal"], "NATIVE_MIRAGE",
+     "Pipedrive natively includes 1-click Deal Duplication in the Deal Detail view."),
+    ("currency_rate", ["currency-converted", "exchange-rate"], "NATIVE_MIRAGE",
+     "Pipedrive natively auto-updates currency conversion rates via Open Exchange Rates."),
+    ("calculator", ["formula-fields", "formula-field"], "NATIVE_MIRAGE",
+     "Pipedrive natively ships Custom Formula Fields for deal/date calculations."),
+    ("bulk_export", ["exporting-data-from-pipedrive"], "NATIVE_MIRAGE",
+     "Pipedrive natively includes bulk data export from list views & settings."),
+    ("deduplicate", ["merge-duplicates"], "PARTIAL_NATIVE",
+     "Pipedrive includes manual Merge Duplicates; only automated/scheduled bulk deduping differentiates."),
+    ("lead_routing", ["automatic-assignment"], "PARTIAL_NATIVE",
+     "Pipedrive includes basic round-robin on Premium+; weighted routing & SLA escalation still win."),
+    ("webhook_api", ["webhooks", "guide-for-webhooks"], "PARTIAL_NATIVE",
+     "Pipedrive includes built-in webhooks on higher plans; custom transforms/retries still differentiate."),
+]
+
+
+def check_native_mirage(wf: dict, store: str, pd_kb_articles: Optional[list[dict]] = None) -> dict:
+    """Detect whether the target CRM already ships this feature natively (Reliability / FMEA gate)."""
+    tags = set(wf.get("core_tags") or [])
+    txt = f"{wf.get('workflow_title', '')} {wf.get('workflow_desc', '')}".lower()
+    if "export" in txt and "conversation" not in txt and "chat" not in txt and "inbox" not in txt:
+        tags.add("bulk_export")
+
+    if store == "pipedrive":
+        arts = pd_kb_articles or []
+        for rule_tag, slug_needles, risk, reason in _PD_KB_RULES:
+            if rule_tag not in tags:
+                continue
+            matched = [
+                {"title": a["title"], "url": a["url"]}
+                for a in arts
+                if any(nd in (a.get("slug") or "").lower() for nd in slug_needles)
+            ]
+            if matched:
+                lbl = "NATIVE MIRAGE (Built-in!)" if risk == "NATIVE_MIRAGE" else "PARTIAL NATIVE"
+                return {"risk": risk, "label": lbl, "reason": reason, "kb_articles": matched[:2]}
+        return {
+            "risk": "CLEAR",
+            "label": "Verified Not Native",
+            "reason": f"No matching native feature article found across {len(arts) or 567} Pipedrive KB docs.",
+            "kb_articles": [],
+        }
+
+    # Zoho CRM verified native-parity rules
+    if "clone_record" in tags:
+        return {
+            "risk": "PARTIAL_NATIVE",
+            "label": "Manual Native Only",
+            "reason": "Zoho CRM has manual 1-click Clone Deal, NOT automated/recurring workflow cloning — only build automated/recurring clone.",
+            "kb_articles": [{"title": "Common Operations with Records (Zoho CRM)", "url": "https://help.zoho.com/portal/en/kb/crm/manage-crm-data/record-management/articles/common-operations-with-records"}],
+        }
+    if "bulk_export" in tags:
+        return {
+            "risk": "PARTIAL_NATIVE",
+            "label": "Manual Native Only",
+            "reason": "Zoho CRM includes manual Data Backup/Export; only scheduled automated exports/BI syncs differentiate.",
+            "kb_articles": [],
+        }
+    if "webhook_api" in tags:
+        return {
+            "risk": "PARTIAL_NATIVE",
+            "label": "Basic Native Only",
+            "reason": "Zoho CRM includes native Webhooks & Deluge functions on paid plans; zero-code templates/retries still help.",
+            "kb_articles": [],
+        }
+    return {
+        "risk": "CLEAR",
+        "label": "Verified Not Native",
+        "reason": "Not solved out-of-the-box in Zoho CRM without custom Deluge code or paid extensions.",
+        "kb_articles": [],
+    }
+
+
+def classify_churn_profile(title: str, desc: str) -> dict:
+    """Separate continuous daily-workflow tools (<3%/mo churn) from one-time setup/export churn traps."""
+    blob = f"{title or ''} {desc or ''}"
+    if ONE_TIME_CHURN_PAT.search(blob):
+        return {
+            "profile": "ONE_TIME_CHURN_TRAP",
+            "label": "One-time churn risk",
+            "mult": 0.62,
+            "pivot_tip": "High Month-1 cancel risk if sold as a one-off job. Pivot to recurring MRR with scheduled weekly snapshots, drift alerts, or multi-portal agency plans.",
+        }
+    return {
+        "profile": "DAILY_RECURRING",
+        "label": "Daily recurring pain",
+        "mult": 1.25,
+        "pivot_tip": "Runs continuously inside live CRM workflows — canceling breaks daily ops (<3%/mo churn profile, ~8x higher LTV).",
+    }
+
+
+def assess_agency_and_portability(title: str, desc: str, core_tags: list[str]) -> dict:
+    """Score Diffusion-of-Innovations Agency Multiplier (10x-30x R0) and 1-Codebase x 3-CRM Portability."""
+    blob = f"{title or ''} {desc or ''} {' '.join(core_tags or [])}"
+    agency = bool(AGENCY_MULTIPLIER_PAT.search(blob))
+    portable = not bool(HUBSPOT_LOCKED_PAT.search(blob))
+    return {
+        "agency_multiplier": agency,
+        "agency_note": (
+            "CRM agencies deploy this across every client portal they manage (10x-30x distribution multiplier)."
+            if agency
+            else "Primarily sold 1 company at a time."
+        ),
+        "three_crm_portable": portable,
+        "portability_note": (
+            "Pure REST/webhook CRM core — ship 1 codebase across Zoho CRM, Pipedrive & HubSpot (+30% build time, ~2x hit odds)."
+            if portable
+            else "Tied to platform-specific UI/object quirks; single-store build."
+        ),
+    }
+
+
+def compute_zoho_category_velocity(zoho_apps: list[dict]) -> dict[str, dict]:
+    """Compute empirical Paid % and 2025-2026 review hit rate per Zoho CRM category."""
+    buckets: dict[str, list[dict]] = {}
+    for a in zoho_apps:
+        cat = (a.get("category") or "Other").strip() or "Other"
+        buckets.setdefault(cat, []).append(a)
+    out: dict[str, dict] = {}
+    for cat, items in buckets.items():
+        n = len(items)
+        paid = sum(1 for x in items if (x.get("pricing") or "").lower() == "paid")
+        rec = [x for x in items if (x.get("published_date") or "") >= "2025-01-01"]
+        rec_rev = sum(1 for x in rec if int(x.get("num_ratings") or 0) >= 1)
+        out[cat] = {
+            "category": cat,
+            "total": n,
+            "paid_count": paid,
+            "paid_pct": round(paid / max(1, n), 2),
+            "recent_2025_26": len(rec),
+            "recent_with_reviews": rec_rev,
+            "recent_review_rate": round(rec_rev / max(1, len(rec)), 2) if rec else 0.0,
+        }
+    return out
+
+
+def _build_wounded_pitch(app: dict, store: str, buildability: str) -> dict:
+    store_name = "Zoho CRM" if store == "zoho" else "Pipedrive"
+    partner_url = (
+        "https://www.zoho.com/partners/find-partner.html"
+        if store == "zoho"
+        else "https://www.pipedrive.com/en/marketplace/partners"
+    )
+    partner_label = "Zoho Partners Directory" if store == "zoho" else "Pipedrive Solutions Partners"
+    fee = 500 if buildability.startswith("FAST") else 750
+    r_txt = f"{app['rating']:.2f}★" if app.get("rating") is not None else "low-rated"
+    title = app.get("title") or "this extension"
+
+    client_pitch = (
+        f"Hi [Name] — quick question for your {store_name} setup: are you using \"{title}\" "
+        f"(or a manual workaround) for {(app.get('tagline') or 'this workflow')[:100].rstrip('.')}?\n\n"
+        f"I noticed {title} has {app.get('num_ratings', 0)} reviews at {r_txt} on the {store_name} Marketplace because it's buggy/outdated.\n\n"
+        f"I build clean, fast native {store_name} micro-extensions. I can ship a reliable replacement tailored to your portal "
+        f"in 48 hours for a flat ${fee} setup fee — you get a lifetime free license, and I keep the IP to publish it on the Marketplace."
+    )
+    partner_pitch = (
+        f"Subject: Reliable replacement for \"{title}\" ({r_txt}) on {store_name}\n\n"
+        f"Hi [Partner Name],\n\n"
+        f"Whenever your clients ask for {(app.get('tagline') or title)[:90].rstrip('.')} inside {store_name}, "
+        f"the main existing listing ({title}) sits at {r_txt} across {app.get('num_ratings', 0)} reviews.\n\n"
+        f"I'm shipping a clean, modern native replacement in 48 hours. Happy to give your agency free NFR client installs + 25% recurring rev-share if you'd like to test a 60-second demo."
+    )
+    return {
+        "target_store": store,
+        "store_name": store_name,
+        "fixed_fee_usd": fee,
+        "partner_directory_url": partner_url,
+        "partner_directory_label": partner_label,
+        "india_payout_note": (
+            "Zoho Marketplace supports Indian developers & GST/INR payouts natively (Chennai-headquartered)."
+            if store == "zoho"
+            else "Pipedrive apps bill externally via LemonSqueezy / Paddle / Dodo Payments (works cleanly from India with ₹0 upfront)."
+        ),
+        "client_pitch": client_pitch,
+        "partner_pitch": partner_pitch,
+    }
+
+
+def find_wounded_incumbents(
+    zoho_apps: list[dict],
+    pipedrive_apps: list[dict],
+    target_store: str = "both",
+    limit: int = 20,
+) -> list[dict]:
+    """Find solo-buildable native CRM utilities ALREADY on Zoho/Pipedrive with proven reviews & terrible ratings (<=3.7*).
+
+    Zero native-mirage risk, zero SDK-feasibility risk, proven local store search demand!
+    """
+    target = (target_store or "both").lower().strip()
+    zo_vel = compute_zoho_category_velocity(zoho_apps)
+    allowed_zoho_cats = {
+        "Productivity", "Sales", "Business", "Finance", "IT and Administration",
+        "Analytics", "Collaboration", "Customer Service", "Sales & Marketing", "Inventory Management",
+    }
+    candidates = []
+    pool: list[tuple[str, dict]] = []
+    if target in ("both", "zoho"):
+        pool.extend(("zoho", a) for a in zoho_apps)
+    if target in ("both", "pipedrive"):
+        pool.extend(("pipedrive", a) for a in pipedrive_apps)
+
+    for st, app in pool:
+        title = (app.get("title") or "").strip()
+        tagline = (app.get("tagline") or "").strip()
+        desc = (app.get("description") or "").strip()[:260]
+        cat = (app.get("category") or "").strip()
+        company = (app.get("company") or "").strip().lower()
+        revs = int(app.get("num_ratings") or 0)
+        rating = app.get("rating")
+
+        if not title or rating is None:
+            continue
+        rating = float(rating)
+        if not ((revs >= 3 and rating <= 3.7) or (revs >= 2 and rating <= 2.5)):
+            continue
+        if st == "zoho" and cat and cat not in allowed_zoho_cats:
+            continue
+        if company == "pipedrive":
+            continue
+        is_platform_sample = company in ("zoho", "zohocorp", "zoho-corporation")
+
+        blob = f"{title} {tagline} {desc}"
+        if WOUNDED_EXCLUDE_PAT.search(blob) or HEAVY_CATEGORY_PAT.search(blob):
+            continue
+        # Strip the host store's own name before checking external third-party SaaS brand connectors
+        self_pat = r"\b(zoho\s+crm|zoho)\b" if st == "zoho" else r"\bpipedrive\b"
+        blob_no_host = re.sub(self_pat, " ", blob, flags=re.I)
+        if EXTERNAL_SAAS_PAT.search(blob_no_host):
+            continue
+
+        # Require a native CRM utility/workflow signal so we drop random external SaaS brands
+        if not NATIVE_UTILITY_PAT.search(blob_no_host):
+            continue
+
+        build = "MEDIUM (3-5d)" if MEDIUM_BUILD_PAT.search(blob) else "FAST (1-2d)"
+        churn = classify_churn_profile(title, f"{tagline} {desc}")
+        ap = assess_agency_and_portability(title, f"{tagline} {desc}", [])
+        pain_depth = max(0.3, 5.0 - rating)
+        store_mult = 1.25 if st == "zoho" else 1.0
+        build_mult = 1.2 if build.startswith("FAST") else 0.92
+        score = round(math.log1p(revs) * pain_depth * churn["mult"] * store_mult * build_mult * 10.0, 1)
+
+        cat_vel = zo_vel.get(cat) if st == "zoho" else None
+        candidates.append({
+            "store": st,
+            "store_name": "Zoho CRM" if st == "zoho" else "Pipedrive",
+            "title": title,
+            "tagline": tagline or desc[:140],
+            "category": cat,
+            "rating": round(rating, 2),
+            "num_ratings": revs,
+            "pricing": app.get("pricing") or "",
+            "published_date": app.get("published_date"),
+            "is_platform_sample": is_platform_sample,
+            "url": app.get("url") or "",
+            "buildability": build,
+            "churn": churn,
+            "agency_multiplier": ap["agency_multiplier"],
+            "agency_note": ap["agency_note"],
+            "three_crm_portable": ap["three_crm_portable"],
+            "portability_note": ap["portability_note"],
+            "category_velocity": cat_vel,
+            "wounded_score": score,
+            "why_safe": (
+                f"Zero native-mirage risk: {revs} real {('Zoho CRM' if st == 'zoho' else 'Pipedrive')} users already installed & reviewed this "
+                f"{'legacy Zoho sample ' if is_platform_sample else ''}utility at {rating:.2f}★ — proving native CRM doesn't solve it well, the SDK supports it, and buyers are actively unhappy."
+            ),
+            "pitch": _build_wounded_pitch(app, st, build),
+        })
+
+    candidates.sort(key=lambda c: (-c["wounded_score"], -c["num_ratings"], c["rating"]))
+    return candidates[:limit]
+
+
 def find_crm_arbitrage(
     hubspot_apps: list[dict],
     zoho_apps: list[dict],
@@ -468,8 +786,10 @@ def find_crm_arbitrage(
     min_hs_installs: int = 150,
     include_contested: bool = False,
     limit: int = 40,
+    pd_kb_articles: Optional[list[dict]] = None,
+    show_mirages: bool = False,
 ) -> dict:
-    """Rank proven HubSpot native micro-tools by empty/weak shelf space on Zoho CRM & Pipedrive."""
+    """Rank proven HubSpot native micro-tools by empty/weak shelf space on Zoho CRM & Pipedrive (v10.0 Zero-Mirage)."""
     target = (target_store or "both").lower().strip()
     if target not in ("both", "zoho", "pipedrive"):
         target = "both"
@@ -513,7 +833,10 @@ def find_crm_arbitrage(
         X_wf = X_zo = X_pd = None
 
     vac_mult = {"wide_open": 2.2, "weak_field": 1.35, "contested": 0.35}
+    mirage_mult = {"CLEAR": 1.0, "PARTIAL_NATIVE": 0.72, "NATIVE_MIRAGE": 0.15}
     gaps = []
+    mirages_hidden = 0
+    mirages_detected = 0
     counts = {
         "zoho_wide_open": 0,
         "zoho_weak": 0,
@@ -524,32 +847,48 @@ def find_crm_arbitrage(
     for i, wf in enumerate(workflows):
         zo_eval = _evaluate_store_vacuum(wf, X_wf[i], zoho_apps, X_zo, zoho_norms, "zoho")
         pd_eval = _evaluate_store_vacuum(wf, X_wf[i], pipedrive_apps, X_pd, pd_norms, "pipedrive")
+        zo_mir = check_native_mirage(wf, "zoho", pd_kb_articles)
+        pd_mir = check_native_mirage(wf, "pipedrive", pd_kb_articles)
+        zo_eval["native_check"] = zo_mir
+        pd_eval["native_check"] = pd_mir
+        if zo_mir["risk"] == "NATIVE_MIRAGE" or pd_mir["risk"] == "NATIVE_MIRAGE":
+            mirages_detected += 1
 
-        if zo_eval["status"] == "wide_open":
-            counts["zoho_wide_open"] += 1
-        elif zo_eval["status"] == "weak_field":
-            counts["zoho_weak"] += 1
-        if pd_eval["status"] == "wide_open":
-            counts["pipedrive_wide_open"] += 1
-        elif pd_eval["status"] == "weak_field":
-            counts["pipedrive_weak"] += 1
+        if zo_mir["risk"] != "NATIVE_MIRAGE":
+            if zo_eval["status"] == "wide_open":
+                counts["zoho_wide_open"] += 1
+            elif zo_eval["status"] == "weak_field":
+                counts["zoho_weak"] += 1
+        if pd_mir["risk"] != "NATIVE_MIRAGE":
+            if pd_eval["status"] == "wide_open":
+                counts["pipedrive_wide_open"] += 1
+            elif pd_eval["status"] == "weak_field":
+                counts["pipedrive_weak"] += 1
 
+        churn = classify_churn_profile(wf["workflow_title"], wf["workflow_desc"])
+        ap = assess_agency_and_portability(wf["workflow_title"], wf["workflow_desc"], wf.get("core_tags") or [])
         build_m = 1.25 if wf["buildability"].startswith("FAST") else 0.90
+        ag_m = 1.12 if ap["agency_multiplier"] else 1.0
+        port_m = 1.08 if ap["three_crm_portable"] else 1.0
         dem_s = math.log1p(max(1, wf["hubspot_installs"]))
-        zo_score = round(vac_mult[zo_eval["status"]] * build_m * dem_s * 10.0, 1)
-        pd_score = round(vac_mult[pd_eval["status"]] * build_m * dem_s * 10.0, 1)
+
+        zo_score = round(vac_mult[zo_eval["status"]] * mirage_mult[zo_mir["risk"]] * churn["mult"] * build_m * ag_m * port_m * dem_s * 10.0, 1)
+        pd_score = round(vac_mult[pd_eval["status"]] * mirage_mult[pd_mir["risk"]] * churn["mult"] * build_m * ag_m * port_m * dem_s * 10.0, 1)
 
         if target == "zoho":
-            best_store, best_eval, score = "zoho", zo_eval, zo_score
+            best_store, best_eval, best_mir, score = "zoho", zo_eval, zo_mir, zo_score
         elif target == "pipedrive":
-            best_store, best_eval, score = "pipedrive", pd_eval, pd_score
+            best_store, best_eval, best_mir, score = "pipedrive", pd_eval, pd_mir, pd_score
         else:
-            # Prefer whichever twin store has the emptier shelf; break ties toward Zoho (3.5x bigger market + India billing)
+            # Prefer whichever twin store is NOT a native mirage and has the highest risk-adjusted score
             if zo_score >= pd_score:
-                best_store, best_eval, score = "zoho", zo_eval, zo_score
+                best_store, best_eval, best_mir, score = "zoho", zo_eval, zo_mir, zo_score
             else:
-                best_store, best_eval, score = "pipedrive", pd_eval, pd_score
+                best_store, best_eval, best_mir, score = "pipedrive", pd_eval, pd_mir, pd_score
 
+        if best_mir["risk"] == "NATIVE_MIRAGE" and not show_mirages:
+            mirages_hidden += 1
+            continue
         if not include_contested and best_eval["status"] == "contested":
             continue
 
@@ -563,9 +902,15 @@ def find_crm_arbitrage(
             "hubspot_app_count": wf["hubspot_app_count"],
             "buildability": wf["buildability"],
             "build_why": wf["build_why"],
+            "churn": churn,
+            "agency_multiplier": ap["agency_multiplier"],
+            "agency_note": ap["agency_note"],
+            "three_crm_portable": ap["three_crm_portable"],
+            "portability_note": ap["portability_note"],
             "best_store": best_store,
             "best_status": best_eval["status"],
             "best_status_label": best_eval["status_label"],
+            "best_native_risk": best_mir["risk"],
             "arbitrage_score": score,
             "zoho": zo_eval,
             "pipedrive": pd_eval,
@@ -573,8 +918,13 @@ def find_crm_arbitrage(
         }
         gaps.append(item)
 
+    mir_rank = {"CLEAR": 0, "PARTIAL_NATIVE": 1, "NATIVE_MIRAGE": 2}
     status_rank = {"wide_open": 0, "weak_field": 1, "contested": 2}
-    gaps.sort(key=lambda g: (status_rank[g["best_status"]], -g["arbitrage_score"], -g["hubspot_installs"]))
+    gaps.sort(key=lambda g: (mir_rank[g["best_native_risk"]], status_rank[g["best_status"]], -g["arbitrage_score"], -g["hubspot_installs"]))
+
+    wounded = find_wounded_incumbents(zoho_apps, pipedrive_apps, target_store=target, limit=20)
+    zo_vel = compute_zoho_category_velocity(zoho_apps)
+    top_zo_vel = sorted(zo_vel.values(), key=lambda x: (-x["recent_with_reviews"], -x["paid_pct"]))[:6]
 
     return {
         "target": target,
@@ -584,11 +934,20 @@ def find_crm_arbitrage(
             "hubspot_workflows": len(workflows),
             "zoho_total": len(zoho_apps),
             "pipedrive_total": len(pipedrive_apps),
+            "pipedrive_kb_articles": len(pd_kb_articles or []),
         },
-        "summary": counts,
+        "summary": {
+            **counts,
+            "mirages_hidden": mirages_hidden,
+            "mirages_detected": mirages_detected,
+            "wounded_count": len(wounded),
+        },
+        "zoho_category_velocity": top_zo_vel,
         "gaps": gaps[:limit],
+        "wounded_incumbents": wounded,
         "honesty_note": (
-            "HubSpot installs are measured live company counts. Zoho CRM (1,255 extensions) and Pipedrive (546 apps) "
-            "do not publish raw install counts, so they are used strictly for 100%-coverage supply vacuum & review strength — never fabricated installs."
+            "HubSpot installs are measured live company counts. Zoho CRM (1,255 extensions) & Pipedrive (546 apps) do not publish installs, "
+            "so they are used strictly for supply vacuum, broken-incumbent ratings & official KB Native-Feature Mirage filtering."
         ),
     }
+

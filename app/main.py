@@ -411,21 +411,54 @@ async def get_arbitrage(
     target: str = "both",
     refresh: bool = False,
     include_contested: bool = False,
+    show_mirages: bool = False,
     min_hs_installs: int = 150,
 ):
     from .adapters import zoho_pipedrive
     from . import arbitrage
-    hs, zo, pd = await asyncio.gather(
+    hs, zo, pd, pd_kb = await asyncio.gather(
         zoho_pipedrive.load_hubspot_raw(refresh=refresh),
         zoho_pipedrive.fetch_zoho_crm(refresh=refresh),
         zoho_pipedrive.fetch_pipedrive(refresh=refresh),
+        zoho_pipedrive.fetch_pipedrive_kb_articles(refresh=refresh),
     )
     return arbitrage.find_crm_arbitrage(
         hs, zo, pd,
         target_store=target,
         min_hs_installs=max(1, int(min_hs_installs)),
         include_contested=include_contested,
+        pd_kb_articles=pd_kb,
+        show_mirages=show_mirages,
     )
+
+
+@app.get("/api/arbitrage/verify")
+async def get_arbitrage_verify(query: str, store: str = "zoho"):
+    import re
+    from .adapters import zoho_pipedrive
+    q = (query or "").strip()
+    if len(q) < 2:
+        raise HTTPException(400, "query must be at least 2 characters")
+    zoho_res, pd_kb = await asyncio.gather(
+        zoho_pipedrive.search_zoho_kb_and_community(q),
+        zoho_pipedrive.fetch_pipedrive_kb_articles(),
+    )
+    toks = [t for t in re.findall(r"[a-z0-9]+", q.lower()) if len(t) >= 3 and t not in {"for", "with", "crm", "zoho", "pipedrive", "hubspot", "workflow", "actions", "tool"}]
+    pd_hits = []
+    if toks:
+        for a in pd_kb:
+            sl = (a.get("slug") or "").lower()
+            hits = sum(1 for t in toks if t in sl)
+            if hits >= max(1, min(2, len(toks))):
+                pd_hits.append((hits, a))
+        pd_hits.sort(key=lambda x: -x[0])
+    return {
+        "query": q,
+        "store": store,
+        "zoho_kb": zoho_res.get("kb_articles") or [],
+        "zoho_community": zoho_res.get("community_threads") or [],
+        "pipedrive_kb": [a for _, a in pd_hits[:4]],
+    }
 
 
 @app.get("/")

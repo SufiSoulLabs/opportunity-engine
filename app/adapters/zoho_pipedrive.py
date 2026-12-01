@@ -287,3 +287,115 @@ async def load_hubspot_raw(
     await hubspot.full_marketplace(progress or (lambda _m: None), ttl_days=0 if refresh else ttl_days)
     cached = _load_cached("hubspot_apps", ttl_days=30.0)
     return cached or []
+
+
+PIPEDRIVE_KB_SITEMAP = "https://support.pipedrive.com/en-sitemap.xml"
+ZOHO_PORTAL_ORG_ID = "60041003425"
+ZOHO_KB_SEARCH_URL = "https://help.zoho.com/portal/api/kbArticles/search"
+ZOHO_COMM_SEARCH_URL = "https://help.zoho.com/portal/api/communityTopics/search"
+_VERIFY_MEMO: dict[str, tuple[float, dict]] = {}
+_WORKAROUND_RE = re.compile(
+    r"\b(workaround|deluge|custom function|script|manually|manual|spreadsheet|excel|zapier|make\.com|not possible|cannot|can't|missing|feature request|years)\b",
+    re.I,
+)
+
+
+async def fetch_pipedrive_kb_articles(
+    progress: Optional[Callable[[str], None]] = None,
+    ttl_days: float = 7.0,
+    refresh: bool = False,
+) -> list[dict]:
+    """Fetch official Pipedrive English Knowledge Base sitemap (~567 articles) to catch native-feature mirages."""
+    if not refresh:
+        cached = _load_cached("pipedrive_kb", ttl_days)
+        if cached is not None:
+            return cached
+
+    rows: list[dict] = []
+    try:
+        async with httpx.AsyncClient(timeout=20, headers={"User-Agent": "Mozilla/5.0 (compatible; opportunity-engine/10.0)"}, follow_redirects=True) as client:
+            r = await client.get(PIPEDRIVE_KB_SITEMAP)
+            if r.status_code == 200:
+                urls = re.findall(r"<loc>(https://support\.pipedrive\.com/en/article/[^<]+)</loc>", r.text)
+                seen = set()
+                for u in urls:
+                    slug = u.rsplit("/article/", 1)[-1].strip().rstrip("/")
+                    if not slug or slug in seen:
+                        continue
+                    seen.add(slug)
+                    title = re.sub(r"[-_]+", " ", slug).strip().capitalize()
+                    rows.append({"slug": slug.lower(), "title": title, "url": u.strip()})
+    except Exception:
+        return []
+
+    if rows:
+        _save_cache("pipedrive_kb", rows)
+        if progress:
+            progress(f"Cached {len(rows):,} official Pipedrive KB articles")
+    return rows
+
+
+async def search_zoho_kb_and_community(query: str, limit: int = 6) -> dict:
+    """Live zero-auth search of official Zoho CRM KB (native-feature check) + Zoho Community (buyer pain pull)."""
+    q = _clean(query)
+    if not q:
+        return {"query": "", "kb_articles": [], "community_threads": []}
+    key = q.lower()
+    hit = _VERIFY_MEMO.get(key)
+    if hit and time.time() - hit[0] < 3600:
+        return hit[1]
+
+    ua = {"User-Agent": "Mozilla/5.0 (compatible; opportunity-engine/10.0)"}
+    kb_params = {"orgId": ZOHO_PORTAL_ORG_ID, "searchStr": f"{q} zoho crm", "limit": str(limit)}
+    comm_params = {"orgId": ZOHO_PORTAL_ORG_ID, "searchStr": f"{q} zoho crm", "limit": str(limit)}
+
+    kb_articles: list[dict] = []
+    comm_threads: list[dict] = []
+
+    async with httpx.AsyncClient(timeout=12, headers=ua, follow_redirects=True) as client:
+        r_kb, r_comm = await asyncio.gather(
+            client.get(ZOHO_KB_SEARCH_URL, params=kb_params),
+            client.get(ZOHO_COMM_SEARCH_URL, params=comm_params),
+            return_exceptions=True,
+        )
+        if isinstance(r_kb, httpx.Response) and r_kb.status_code == 200:
+            try:
+                for it in (r_kb.json().get("data") or [])[:limit]:
+                    title = _clean(it.get("title"))
+                    url = _clean(it.get("webUrl")) or (
+                        f"https://help.zoho.com/portal/en/kb/articles/{it.get('permalink')}" if it.get("permalink") else ""
+                    )
+                    summ = _clean(re.sub(r"<[^>]+>", " ", it.get("summary") or ""))[:180]
+                    if title:
+                        kb_articles.append({"title": title, "url": url, "summary": summ})
+            except Exception:
+                pass
+
+        if isinstance(r_comm, httpx.Response) and r_comm.status_code == 200:
+            try:
+                for it in (r_comm.json().get("data") or [])[:limit]:
+                    subj = _clean(it.get("subject"))
+                    perm = _clean(it.get("permalink"))
+                    url = f"https://help.zoho.com/portal/en/community/topic/{perm}" if perm else "https://help.zoho.com/portal/en/community"
+                    content = _clean(re.sub(r"<[^>]+>", " ", it.get("content") or ""))[:180]
+                    if not subj:
+                        continue
+                    comm_threads.append({
+                        "title": subj,
+                        "url": url,
+                        "comments": int(it.get("commentCount") or 0),
+                        "likes": int(it.get("likeCount") or 0),
+                        "views": int(it.get("viewCount") or 0),
+                        "created": str(it.get("createdTime") or "")[:10],
+                        "type": _clean(it.get("type") or "QUESTION"),
+                        "workaround_cue": bool(_WORKAROUND_RE.search(f"{subj} {content}")),
+                        "snippet": content,
+                    })
+            except Exception:
+                pass
+
+    comm_threads.sort(key=lambda t: (-(t["comments"] + t["likes"] * 2), -t["views"]))
+    out = {"query": q, "kb_articles": kb_articles, "community_threads": comm_threads}
+    _VERIFY_MEMO[key] = (time.time(), out)
+    return out
+
