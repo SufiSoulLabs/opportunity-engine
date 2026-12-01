@@ -42,6 +42,7 @@ class NicheModel:
     vec: Optional[TfidfVectorizer]
     km: Optional[KMeans]
     cohesion: dict[int, float]
+    merge_map: dict[int, int] | None = None
 
     def assign(self, listings: list[Listing], min_ratio: float = 0.6) -> list[Optional[int]]:
         """Niche id per listing, or None if it isn't similar enough to any niche.
@@ -56,21 +57,35 @@ class NicheModel:
         C = self.km.cluster_centers_
         norms = np.linalg.norm(C, axis=1)
         norms[norms == 0] = 1.0
+        mmap = self.merge_map or {}
         out: list[Optional[int]] = []
         for s in range(0, X.shape[0], 5000):
             S = np.asarray(X[s:s + 5000] @ C.T) / norms[None, :]
             lab = labels[s:s + 5000]
             sims = S[np.arange(len(lab)), lab]
             for c, sim in zip(lab, sims):
-                out.append(int(c) if sim > 0 and sim >= min_ratio * self.cohesion.get(int(c), 1.0) else None)
+                cid = mmap.get(int(c), int(c))
+                out.append(cid if sim > 0 and sim >= min_ratio * self.cohesion.get(cid, 1.0) else None)
         return out
+
+
+def _top_keywords(centroid: np.ndarray, terms: np.ndarray, limit: int = 6) -> list[str]:
+    kws: list[str] = []
+    for t in terms[centroid.argsort()[::-1]]:
+        words = set(t.split())
+        if any(words <= set(k_.split()) or set(k_.split()) <= words for k_ in kws):
+            continue
+        kws.append(t)
+        if len(kws) == limit:
+            break
+    return kws
 
 
 def build_niches(listings: list[Listing], platform: str, seed: int = 0,
                  extra_stop: set[str] | None = None) -> tuple[list[Niche], NicheModel]:
     n = len(listings)
     if n < 6:
-        return [Niche(0, "all listings", [], listings)], NicheModel(None, None, {0: 1.0})
+        return [Niche(0, "all listings", [], listings)], NicheModel(None, None, {0: 1.0}, {})
     stop = list(ENGLISH_STOP_WORDS | PLATFORM_STOP.get(platform, set()) | (extra_stop or set()))
     vec = TfidfVectorizer(stop_words=stop, ngram_range=(1, 2), min_df=2, max_df=0.25,
                           sublinear_tf=True, token_pattern=r"(?u)\b[a-zA-Z][a-zA-Z0-9\-]+\b")
@@ -81,25 +96,49 @@ def build_niches(listings: list[Listing], platform: str, seed: int = 0,
     labels = km.fit_predict(X)
     terms = np.array(vec.get_feature_names_out())
 
+    # Initial clusters + keywords for Phase 1.3 duplicate-segment collapse
+    raw_ids = [c for c in range(k) if np.any(labels == c)]
+    raw_kws = {c: _top_keywords(km.cluster_centers_[c], terms, 6) for c in raw_ids}
+    C = km.cluster_centers_
+    cnorms = np.linalg.norm(C, axis=1)
+    cnorms[cnorms == 0] = 1.0
+
+    # Union-find: merge clusters sharing >= MERGE_KEYWORD_OVERLAP label words (Szymkiewicz-Simpson)
+    # or TF-IDF centroid cosine >= MERGE_CENTROID_COSINE (prevents split duplicate niches like 2x "test · testing · qa").
+    parent = {c: c for c in raw_ids}
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i_idx, a in enumerate(raw_ids):
+        wa = set(" ".join(raw_kws[a][:3]).split())
+        for b in raw_ids[i_idx + 1:]:
+            wb = set(" ".join(raw_kws[b][:3]).split())
+            overlap = (len(wa & wb) / min(len(wa), len(wb))) if (wa and wb) else 0.0
+            cos = float((C[a] @ C[b]) / (cnorms[a] * cnorms[b]))
+            if overlap >= config.MERGE_KEYWORD_OVERLAP or cos >= config.MERGE_CENTROID_COSINE:
+                ra, rb = find(a), find(b)
+                if ra != rb:
+                    parent[max(ra, rb)] = min(ra, rb)
+
+    groups: dict[int, list[int]] = {}
+    for c in raw_ids:
+        groups.setdefault(find(c), []).append(c)
+
     niches: list[Niche] = []
-    for c in range(k):
-        idx = np.where(labels == c)[0]
+    merge_map: dict[int, int] = {}
+    for new_id, (_, cids) in enumerate(sorted(groups.items())):
+        for c in cids:
+            merge_map[c] = new_id
+        idx = np.where(np.isin(labels, cids))[0]
         members = [listings[i] for i in idx]
-        if not members:
-            continue
-        centroid = km.cluster_centers_[c]
-        cn = np.linalg.norm(centroid) or 1.0
-        cohesion = float(np.mean(X[idx] @ centroid) / cn)  # mean cosine to centroid (rows are L2-normed)
-        top = centroid.argsort()[::-1]
-        kws: list[str] = []
-        for t in terms[top]:
-            # skip terms whose words are already covered by a chosen term (incl. reversed bigrams)
-            words = set(t.split())
-            if any(words <= set(k_.split()) or set(k_.split()) <= words for k_ in kws):
-                continue
-            kws.append(t)
-            if len(kws) == 6:
-                break
+        centroid = np.asarray(X[idx].mean(axis=0)).ravel()
+        cn = float(np.linalg.norm(centroid)) or 1.0
+        cohesion = float(np.mean(X[idx] @ centroid) / cn)
+        kws = _top_keywords(centroid, terms, 6)
         label = " · ".join(kws[:3])
-        niches.append(Niche(id=c, label=label, keywords=kws, listings=members, cohesion=cohesion))
-    return niches, NicheModel(vec, km, {n_.id: n_.cohesion for n_ in niches})
+        niches.append(Niche(id=new_id, label=label, keywords=kws, listings=members, cohesion=cohesion))
+    return niches, NicheModel(vec, km, {n_.id: n_.cohesion for n_ in niches}, merge_map)

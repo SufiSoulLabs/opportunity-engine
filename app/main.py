@@ -106,11 +106,15 @@ class TestReq(BaseModel):
     metric: str
     threshold: float
     deadline: str
+    sample_metric: Optional[str] = None
+    min_sample: Optional[float] = None
+    p_user: Optional[float] = None
 
 
 class ResultReq(BaseModel):
     value: float
     notes: Optional[str] = None
+    sample_reached: Optional[float] = None
 
 
 class TractionReq(BaseModel):
@@ -152,7 +156,7 @@ async def create_test(t: TestReq):
 @app.post("/api/tests/{tid}/result")
 async def test_result(tid: int, r: ResultReq):
     try:
-        store.close_test(tid, r.value, r.notes)
+        store.close_test(tid, r.value, r.notes, r.sample_reached)
     except KeyError:
         raise HTTPException(404, "unknown test")
     except ValueError as e:

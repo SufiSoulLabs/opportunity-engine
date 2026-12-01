@@ -91,10 +91,11 @@ URL → adapter → TF-IDF + k-means niches → measure → stage-1 gates
 - **Murphy (1973) Brier decomposition:** separates calibration error (reliability) from niche separation (resolution).
 - **Sale value:** Acquire.com Jan 2026 median 3.9× annual profit (assumption).
 - **Atlassian Cloud measured pricing + Connect EOL (v5):** pulls live 25-seat monthly USD prices per niche instead of guessing, flags niches where legacy Connect apps (EOL Jan 2027) hold ≥15% share, and uses `min(oldest all-hosting version, oldest review)` so Forge migrations can't masquerade as newcomers.
+- **Empirical Playbook hygiene & diagnostics (v5.1):** collapses duplicate clusters (Szymkiewicz–Simpson / centroid cosine), gates `< 3` independent publishers, adds `Safe Entry` / `Caution` / `Early-Wave Watchlist` lanes (monopoly, Page-1 24m newcomer %, clone density, host absorption), replaces coarse age buckets with PAVA isotonic current-status regression, separates paid-only entrant odds from free attention, adds publisher-clustered bootstrap + Log-Loss + `Calibrated`/`Ranking-Only` stamp, filters external-wall reviews & extracts strict verified workarounds above plain complaints, and adds `min_sample` (`Inconclusive`) + personal `p_user` Brier tracking to the locked test contract.
 
 ## Known limitations (be honest about these)
 
-- **The backtest is weak, and it's reported per run (out-of-sample, 90% niche-bootstrap CI + Murphy split).**
+- **The backtest is weak, and it's reported per run (out-of-sample, 90% niche & publisher-bootstrap CI + Log-Loss + Murphy split, stamped `Ranking-Only` unless both Brier and Log-Loss beat naive by ≥0.005).**
 - **Apify base rate (2.6%) is for the areas you can enter.** Crowded categories hidden by the 19 Nov 2026 Store search change are removed before odds are measured.
 - **Absolute dollar figures are low and uncalibrated.** They're the expected value for an *average newcomer*, including hobby plugins. A deliberate entrant who runs the validation test should do better.
 - **Exit multiples (and WP/Apify monetization) are assumptions.** Atlassian uses live 25-seat pricing per niche, while paid-site conversion share and exit multiples remain assumptions.
@@ -102,7 +103,7 @@ URL → adapter → TF-IDF + k-means niches → measure → stage-1 gates
 
 ## Test loop
 
-1. On a ranked niche, press **Start 14-day test**. Edit and lock the pre-registered card (hashed).
-2. On the deadline, enter the number in **My tests**. The verdict comes from the locked pass mark.
+1. On a ranked niche, press **Start 14-day test**. Edit and lock the pre-registered card (hashed), including minimum qualified sample and your pre-test odds (`p_user`).
+2. On the deadline, enter the result and sample reached in **My tests**. Below the minimum sample → `inconclusive` (doesn't corrupt niche odds); otherwise pass/kill comes strictly from the locked pass mark.
 3. For passes, record later whether the niche reached traction. Killed tests suggest up to 2 adjacent niches.
 4. Each result updates the niche's odds via Bayes' rule. After 8 passed and followed-up tests, a shrunk personal multiplier calibrates the engine for *you*.

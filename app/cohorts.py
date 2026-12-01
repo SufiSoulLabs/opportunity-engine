@@ -71,11 +71,71 @@ def _bucket_rates(groups: list[list[tuple[tuple[int, int], Listing]]], thr: floa
     return {b: (s + 0.5) / (n + 1) for b, (n, s) in tot.items()}
 
 
-def _oe(ent, rates, thr, w: dict[str, float]) -> tuple[float, float, list[tuple[float, int]]]:
-    """Observed and expected successes. `w` = inverse sampling probability (Apify sample)."""
+def _pub_key(l: Listing) -> str:
+    return (l.author or l.extra.get("username") or l.id).strip().lower()
+
+
+def _is_paid(l: Listing, platform: str) -> Optional[bool]:
+    """Whether a listing is directly monetized on the store (None when store doesn't expose it)."""
+    if platform == "atlassian":
+        return (l.extra.get("payment") or "free").lower() == "atlassian"
+    if platform == "apify":
+        return ((l.extra.get("pricing") or {}).get("model") or "FREE").upper() != "FREE"
+    return None
+
+
+def isotonic_age_curve(points: list[tuple[float, float, float]]) -> Callable[[float], float]:
+    """Pool-Adjacent-Violators (PAVA) nonparametric MLE for current-status data (age, reached, weight).
+
+    Marketplace APIs give current status at inspection age (not exact threshold-crossing dates),
+    so monotone isotonic regression is the exact right-censored / current-status estimator and
+    avoids arbitrary bucket boundary jumps.
+    """
+    if not points:
+        return lambda _age: 0.05
+    pts = sorted(points, key=lambda x: x[0])
+    tot_w = sum(w for _, _, w in pts)
+    tot_y = sum(y * w for _, y, w in pts)
+    g_mean = (tot_y + 0.5) / (tot_w + 1.0)
+    # Collapse ties at identical age into initial blocks: [age_sum_w, w_sum, yw_sum]
+    blocks: list[list[float]] = []
+    for age, y, w in pts:
+        if w <= 0:
+            continue
+        if blocks and abs(blocks[-1][0] / blocks[-1][1] - age) < 1e-9:
+            blocks[-1][0] += age * w
+            blocks[-1][1] += w
+            blocks[-1][2] += y * w
+        else:
+            blocks.append([age * w, w, y * w])
+        # Enforce non-decreasing block means
+        while len(blocks) >= 2 and (blocks[-2][2] / blocks[-2][1]) > (blocks[-1][2] / blocks[-1][1]):
+            b = blocks.pop()
+            blocks[-1][0] += b[0]
+            blocks[-1][1] += b[1]
+            blocks[-1][2] += b[2]
+    xs = np.array([b[0] / b[1] for b in blocks], dtype=float)
+    ys = np.array([min(0.95, max(1e-4, (b[2] + 0.5 * g_mean) / (b[1] + 0.5))) for b in blocks], dtype=float)
+    # Guarantee exact monotonicity after small Laplace smoothing
+    ys = np.maximum.accumulate(ys)
+
+    def predict(age: float) -> float:
+        return float(np.interp(age, xs, ys))
+
+    return predict
+
+
+def _oe(ent, rates, thr, w: dict[str, float],
+        curve: Optional[Callable[[float], float]] = None) -> tuple[float, float, list[tuple[float, int, str]]]:
+    """Observed and expected successes. `w` = inverse sampling probability (Apify/Atlassian sample)."""
     obs = sum(w.get(l.id, 1.0) for _, l in ent if l.demand >= thr)
-    exp = sum(w.get(l.id, 1.0) * rates[b] for b, l in ent)
-    per = [(rates[b], int(l.demand >= thr)) for b, l in ent]
+    exp = 0.0
+    per: list[tuple[float, int, str]] = []
+    for b, l in ent:
+        a = _age_days(l)
+        p_age = curve(float(a)) if (curve is not None and a is not None) else rates[b]
+        exp += w.get(l.id, 1.0) * p_age
+        per.append((p_age, int(l.demand >= thr), _pub_key(l)))
     return obs, exp, per
 
 
@@ -210,15 +270,35 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
     old_ent = {nid: _entrants(ls, OB) for nid, ls in indie.items()}
     r_rates = _bucket_rates(list(rec_ent.values()), thr, RB, weight)
     o_rates = _bucket_rates(list(old_ent.values()), thr, OB, weight)
-    p_ref = r_rates[RB[-1]]   # odds a new entrant reaches traction within ~1-2 years
+    # Phase 2.6: smooth monotone current-status curve (PAVA) avoids arbitrary bucket boundary jumps
+    rec_pts = [(float(_age_days(l)), float(l.demand >= thr), weight.get(l.id, 1.0))
+               for g in rec_ent.values() for _, l in g if _age_days(l) is not None]
+    old_pts = [(float(_age_days(l)), float(l.demand >= thr), weight.get(l.id, 1.0))
+               for g in old_ent.values() for _, l in g if _age_days(l) is not None]
+    rec_curve = isotonic_age_curve(rec_pts) if len(rec_pts) >= 20 else None
+    old_curve = isotonic_age_curve(old_pts) if len(old_pts) >= 20 else None
+    p_ref = rec_curve(548.0) if rec_curve is not None else r_rates[RB[-1]]
+
+    # Phase 4.4: paid-only entrant base rate (separates commercial intent from free attention)
+    paid_pts = [(float(_age_days(l)), float(l.demand >= thr), weight.get(l.id, 1.0))
+                for g in rec_ent.values() for _, l in g
+                if _is_paid(l, platform) is True and _age_days(l) is not None]
+    paid_curve = isotonic_age_curve(paid_pts) if len(paid_pts) >= 20 else None
+    n_paid_rec = len(paid_pts)
+    n_paid_win = int(sum(1 for _, y, _ in paid_pts if y > 0))
+    paid_p_ref = (paid_curve(548.0) if paid_curve is not None
+                  else ((sum(y * w for _, y, w in paid_pts) + 0.5) / (sum(w for _, _, w in paid_pts) + 1.0)
+                        if paid_pts else None))
 
     winners_all: list[float] = []
     n_rec = n_rec_s = n_old = n_old_s = 0
     for nid, mem in members.items():
         n = by_id[nid]
-        O, E, per = _oe(rec_ent[nid], r_rates, thr, weight)
-        Oo, Eo, _ = _oe(old_ent[nid], o_rates, thr, weight)
+        O, E, per = _oe(rec_ent[nid], r_rates, thr, weight, rec_curve)
+        Oo, Eo, _ = _oe(old_ent[nid], o_rates, thr, weight, old_curve)
         win = sorted((l for _, l in rec_ent[nid] if l.demand >= thr), key=lambda l: -l.demand)
+        paid_ls = [l for _, l in rec_ent[nid] if _is_paid(l, platform) is True]
+        paid_win = sorted((l for l in paid_ls if l.demand >= thr), key=lambda l: -l.demand)
         winners_all += [w.demand for w in win]
         n_rec += len(rec_ent[nid]); n_rec_s += len(win)
         n_old += len(old_ent[nid]); n_old_s += sum(1 for _, l in old_ent[nid] if l.demand >= thr)
@@ -228,9 +308,12 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
             # obs/expected are sampling-weighted and drive the odds
             "entrants": len(rec_ent[nid]), "successes": len(win), "obs": O, "expected": E,
             "est_entrants": est_ent,
+            "paid_entrants": len(paid_ls) if platform in ("atlassian", "apify") else None,
+            "paid_successes": len(paid_win) if platform in ("atlassian", "apify") else None,
             "winners": [{"title": w.title, "url": w.url, "demand": w.demand,
                          "added": w.added.date().isoformat() if w.added else None,
-                         "rating": w.rating} for w in win[:5]],
+                         "rating": w.rating,
+                         "paid": _is_paid(w, platform)} for w in win[:5]],
             "winner_demands": [w.demand for w in win],
             "old_entrants": len(old_ent[nid]), "old_successes": Oo, "old_expected": Eo,
             "population": len(mem), "sampled_from": sampled_from.get(nid),
@@ -240,11 +323,15 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
                               "added": l.added.date().isoformat() if l.added else None}
                              for l in owner_ls[nid]
                              if (_age_days(l) is not None and _age_days(l) <= config.OWNER_RECENT_DAYS)][:5],
-            "_recent": per,   # (age-expected p, outcome) per recent entrant, for the backtest
+            "_recent": per,   # (age-expected p, outcome, publisher) per recent entrant, for the backtest
         }
 
-    plat = {"p_ref": p_ref, "bucket_rates": {f"{a}-{b}d": r for (a, b), r in r_rates.items()},
+    plat = {"p_ref": p_ref, "age_model": "isotonic_pava" if rec_curve is not None else "buckets",
+            "bucket_rates": {f"{a}-{b}d": r for (a, b), r in r_rates.items()},
             "entrants": n_rec, "successes": n_rec_s, "old_entrants": n_old, "old_successes": n_old_s,
+            "paid_entrants": n_paid_rec if platform in ("atlassian", "apify") else None,
+            "paid_successes": n_paid_win if platform in ("atlassian", "apify") else None,
+            "paid_p_ref": paid_p_ref if platform in ("atlassian", "apify") else None,
             "backed_excluded": sum(excluded.values()),
             "winner_demands": winners_all, "crawl": crawl, "unknown_demand_dropped": unknown,
             "owner_effect": owner_effect(indie, owner_ls, thr, weight)}
@@ -257,8 +344,10 @@ async def build(niches: list[Niche], model: NicheModel, platform: str,
         c["ratio"] = ratio(c["obs"], c["expected"], k)
         c["odds"] = min(0.95, p_ref * c["ratio"])
         c["rate_raw"] = c["successes"] / c["entrants"] if c["entrants"] else None
+    paid_note = (f" (paid-only: {n_paid_win}/{n_paid_rec}, {paid_p_ref:.1%} at 18m)"
+                 if paid_p_ref is not None and n_paid_rec > 0 else "")
     progress(f"Entrant base rate: {n_rec_s}/{n_rec} recent entrants reached {thr:,} "
-             f"{config.ECONOMICS[platform]['unit']}; {p_ref:.1%} of 1-2-year-old entrants did")
+             f"{config.ECONOMICS[platform]['unit']}; {p_ref:.1%} at 18m (PAVA){paid_note}")
     return plat
 
 
@@ -343,6 +432,11 @@ def _wauc(codes: np.ndarray, U: int, y: np.ndarray, w: np.ndarray) -> Optional[f
     return float((P * (below + 0.5 * N)).sum() / (tp * tn))
 
 
+def _logloss(p: np.ndarray, y: np.ndarray) -> float:
+    pc = np.clip(p, 1e-4, 1.0 - 1e-4)
+    return float(-(y * np.log(pc) + (1.0 - y) * np.log(1.0 - pc)).mean())
+
+
 def backtest(niches: list[Niche], min_old_expected: float = 1.0, seed: int = 0,
              n_boot: Optional[int] = None) -> dict:
     """Does a niche's OLD cohort (added 2-4 years ago) predict which RECENT entrants
@@ -350,23 +444,31 @@ def backtest(niches: list[Niche], min_old_expected: float = 1.0, seed: int = 0,
     age-expected rate x the niche's old O/E multiplier (shrunk with strength k).
 
     Honest version: k is picked on half the niches and scored on the other half (2-fold,
-    swapped, repeated over random splits), so the reported skill is out-of-sample. A
-    bootstrap over niches gives a CI. Niche odds are trusted only if the CI's lower
-    bound is above zero."""
-    base, ys, Os, Es, gs = [], [], [], [], []
+    swapped, repeated over random splits), so the reported skill is out-of-sample. Both
+    niche-clustered and publisher-clustered bootstraps give a conservative CI, and both
+    Brier and Log-Loss must clear CALIBRATION_MIN_GAIN before claiming 'Calibrated'."""
+    base, ys, Os, Es, gs, pubs = [], [], [], [], [], []
     used = 0
     for n in niches:
         c = n.metrics.get("cohort") or {}
         per = c.get("_recent") or []
         if c.get("old_expected", 0) < min_old_expected or not per:
             continue
-        for p, y in per:
-            base.append(p); ys.append(y); Os.append(c["old_successes"]); Es.append(c["old_expected"]); gs.append(used)
+        for idx_i, item in enumerate(per):
+            if len(item) >= 3:
+                p, y_v, pub = item[0], item[1], item[2]
+            else:
+                p, y_v, pub = item[0], item[1], f"_u_{used}_{idx_i}"
+            base.append(p); ys.append(y_v); Os.append(c["old_successes"]); Es.append(c["old_expected"])
+            gs.append(used); pubs.append(pub)
         used += 1
     if len(ys) < 30 or sum(ys) < 5 or used < 4:
-        return {"status": "insufficient", "entrants": len(ys), "successes": int(sum(ys)), "niches": used}
+        return {"status": "insufficient", "entrants": len(ys), "successes": int(sum(ys)), "niches": used,
+                "calibration_status": "Ranking-Only"}
     p0, y, O, E, G = (np.array(a, dtype=float) for a in (base, ys, Os, Es, gs))
     G = G.astype(int)
+    _, P_grp = np.unique(pubs, return_inverse=True)
+    n_pubs = int(P_grp.max()) + 1
     grid_k = np.array(config.PRIOR_GRID, dtype=float)
     pred = np.minimum(0.99, p0[None, :] * (O[None, :] + grid_k[:, None]) / (E[None, :] + grid_k[:, None]))
     se = (pred - y[None, :]) ** 2
@@ -388,27 +490,41 @@ def backtest(niches: list[Niche], min_old_expected: float = 1.0, seed: int = 0,
     oos /= BT_REPEATS
 
     se_oos, se_base = (oos - y) ** 2, (p0 - y) ** 2
-    skill = 1 - se_oos.mean() / b_base
+    b_oos = float(se_oos.mean())
+    brier_gain = b_base - b_oos
+    skill = 1 - b_oos / b_base
+    ll_oos, ll_base = _logloss(oos, y), _logloss(p0, y)
+    logloss_gain = ll_base - ll_oos
     codes_m = np.unique(oos, return_inverse=True)[1]; Um = codes_m.max() + 1
     codes_b = np.unique(p0, return_inverse=True)[1]; Ub = codes_b.max() + 1
     ones = np.ones_like(y)
     auc_m, auc_b = _wauc(codes_m, Um, y, ones), _wauc(codes_b, Ub, y, ones)
 
-    # niche-level (cluster) bootstrap
-    sk, lift = [], []
-    for _ in range(n_boot or config.BACKTEST_BOOTSTRAP):
-        w = np.bincount(rng.integers(0, used, used), minlength=used)[G].astype(float)
-        bb = (w * se_base).sum()
-        if bb <= 0:
-            continue
-        sk.append(1 - (w * se_oos).sum() / bb)
-        am, ab = _wauc(codes_m, Um, y, w), _wauc(codes_b, Ub, y, w)
-        if am is not None and ab is not None:
-            lift.append(am - ab)
+    # Niche-clustered AND publisher-clustered bootstraps (take conservative wider CI)
+    nb = n_boot or config.BACKTEST_BOOTSTRAP
+    sk_niche, sk_pub, lift = [], [], []
+    for _ in range(nb):
+        wn = np.bincount(rng.integers(0, used, used), minlength=used)[G].astype(float)
+        bb = (wn * se_base).sum()
+        if bb > 0:
+            sk_niche.append(1 - (wn * se_oos).sum() / bb)
+            am, ab = _wauc(codes_m, Um, y, wn), _wauc(codes_b, Ub, y, wn)
+            if am is not None and ab is not None:
+                lift.append(am - ab)
+        if n_pubs >= 4:
+            wp = np.bincount(rng.integers(0, n_pubs, n_pubs), minlength=n_pubs)[P_grp].astype(float)
+            bbp = (wp * se_base).sum()
+            if bbp > 0:
+                sk_pub.append(1 - (wp * se_oos).sum() / bbp)
     lo_q, hi_q = config.BACKTEST_CI
-    ci = [float(np.percentile(sk, lo_q)), float(np.percentile(sk, hi_q))]
+    ci_n = [float(np.percentile(sk_niche, lo_q)), float(np.percentile(sk_niche, hi_q))]
+    ci_p = [float(np.percentile(sk_pub, lo_q)), float(np.percentile(sk_pub, hi_q))] if sk_pub else ci_n
+    ci = [min(ci_n[0], ci_p[0]), max(ci_n[1], ci_p[1])]
     lift_ci = [float(np.percentile(lift, lo_q)), float(np.percentile(lift, hi_q))] if lift else None
     has_skill = ci[0] > 0
+    cal_bar = config.CALIBRATION_MIN_GAIN
+    calibrated = bool(has_skill and brier_gain >= cal_bar and logloss_gain >= cal_bar)
+    cal_status = "Calibrated" if calibrated else "Ranking-Only"
     k = float(grid_k[best_full])
     m_mod = murphy_decomposition(oos, y)
     m_age = murphy_decomposition(p0, y)
@@ -423,17 +539,21 @@ def backtest(niches: list[Niche], min_old_expected: float = 1.0, seed: int = 0,
     else:
         diag = "adds real separation over age with honest probabilities"
     return {"status": "ok", "entrants": len(ys), "successes": int(y.sum()), "niches": used,
-            "best_k": k, "brier_skill": float(skill), "skill_ci": ci, "ci_level": hi_q - lo_q,
+            "publishers": n_pubs, "best_k": k, "brier_skill": float(skill), "skill_ci": ci,
+            "skill_ci_niche": ci_n, "skill_ci_publisher": ci_p, "ci_level": hi_q - lo_q,
+            "brier": b_oos, "brier_age_only": b_base, "brier_gain": round(brier_gain, 5),
+            "logloss": round(ll_oos, 5), "logloss_age_only": round(ll_base, 5),
+            "logloss_gain": round(logloss_gain, 5), "calibration_status": cal_status,
             "brier_skill_in_sample": float(in_sample[best_full]),
             "auc": auc_m, "auc_age_only": auc_b, "auc_lift_ci": lift_ci,
             "murphy": m_mod, "murphy_age_only": m_age, "murphy_diagnosis": diag,
             "configs_tried": len(grid_k), "skill": has_skill,
             "grid": [(float(g), round(float(s), 4)) for g, s in zip(grid_k, in_sample)],
             "verdict": (f"niche history adds out-of-sample signal (Brier skill {skill:+.3f}, "
-                        f"{hi_q - lo_q}% CI {ci[0]:+.3f}…{ci[1]:+.3f}); niche odds are used, shrunk with k={k:g}"
+                        f"{hi_q - lo_q}% CI {ci[0]:+.3f}…{ci[1]:+.3f}, {cal_status}); niche odds are used, shrunk with k={k:g}"
                         if has_skill else
                         f"no measurable niche skill (out-of-sample Brier skill {skill:+.3f}, "
-                        f"{hi_q - lo_q}% CI {ci[0]:+.3f}…{ci[1]:+.3f}); odds stay close to the platform base rate")}
+                        f"{hi_q - lo_q}% CI {ci[0]:+.3f}…{ci[1]:+.3f}, {cal_status}); odds stay close to the platform base rate")}
 
 
 def murphy_decomposition(p: np.ndarray, y: np.ndarray, n_bins: int = 10) -> dict:

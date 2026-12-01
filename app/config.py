@@ -262,3 +262,25 @@ VALIDATION = {
     "audit_min_match": 0.95,
 }
 
+# --------------------------------------------------------------------------
+# v5.1: Empirical playbook hygiene, diagnostics, calibration bar & test contract
+# --------------------------------------------------------------------------
+MIN_INDEPENDENT_PUBLISHERS = 3       # Phase 1.3: >=3 distinct publishers to count as a real niche
+MERGE_KEYWORD_OVERLAP = 0.67         # Szymkiewicz-Simpson overlap on label keywords (>=2/3 shared)
+MERGE_CENTROID_COSINE = 0.65         # or TF-IDF centroid cosine >= this -> merge duplicate clusters
+MONOPOLY_TOP3_SHARE = 0.85           # Phase 2.1: monopoly lock-in diagnostic flag
+MONOPOLY_HHI = 0.55
+MONOPOLY_MIN_LISTINGS = 6
+CLONE_JACCARD = 0.60                 # Phase 2.4: cross-publisher title-token Jaccard >= this = look-alike
+CLONE_DENSITY_FLAG = 0.55            # flag if >= 55% of listings are cross-publisher title look-alikes
+HOST_ABSORPTION_TERMS = {            # Phase 2.8: host plugin/platform feature absorption risk (flag only)
+    "wordpress": ["elementor", "woocommerce", "acf", "advanced custom fields", "gutenberg", "divi", "beaver builder"],
+    "apify": ["browser", "playwright", "puppeteer", "crawlee"],
+    "atlassian": ["rovo", "jira automation", "whiteboard", "whiteboards", "jira forms", "atlassian goals"],
+}
+CALIBRATION_MIN_GAIN = 0.005         # Phase 3.5: Brier AND Log-Loss must beat naive by >= this to claim "Calibrated"
+TEST_MIN_SAMPLE = {                  # Phase 5.3: pre-registered minimum sample -> below this = "inconclusive"
+    "wordpress": ("targeted waitlist visitors", 150),
+    "apify": ("store page views or community clicks", 50),
+    "atlassian": ("targeted demo views or community replies", 50),
+}

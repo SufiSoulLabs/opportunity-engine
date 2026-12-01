@@ -35,6 +35,42 @@ THEMES = {
 }
 
 
+# Phase 4.2: External walls an indie builder cannot fix (outages, bans, rate-limits, install permissions)
+_EXTERNAL_WALL_RE = re.compile(
+    r"\b(502|503|504|outage|downtime|server down|rate[- ]limit|ip ban|account (banned|suspended)|"
+    r"blocked by|captcha|cloudflare|failed to install|install(ation)? error|marketplace billing)\b",
+    re.I,
+)
+_FIXABLE_WORDS = [w for k in ("Paywall / upsell / pricing", "Slow / bloated", "Hard to use / confusing", "Missing capability") for w in THEMES[k]]
+
+# Phase 4.3: Strict verified workaround patterns (high precision — 0 matches honestly beats false positives)
+_WORKAROUND_RE = re.compile(
+    r"\b(workaround|work around|switched to|moving to|moved to|migrated to|"
+    r"export(ing)? to (excel|csv|sheets)|manual(ly)? (copy|export|track|update|spreadsheet)|"
+    r"had to (write|build|use|create) (a |our own )?(script|workaround|spreadsheet|macro)|"
+    r"custom script|functions\.php|zapier|make\.com|cron job|built our own|"
+    r"hacked together|using (excel|google sheets|spreadsheets) instead)\b",
+    re.I,
+)
+
+
+def _is_external_wall(txt: str) -> bool:
+    return bool(_EXTERNAL_WALL_RE.search(txt)) and not any(w in txt for w in _FIXABLE_WORDS)
+
+
+def _workarounds(neg: list[dict]) -> dict:
+    quotes: list[str] = []
+    count = 0
+    for r in neg:
+        txt = f"{r['title']}. {r['body']}"
+        if _WORKAROUND_RE.search(txt):
+            count += 1
+            if len(quotes) < 3:
+                q = re.sub(r"\s+", " ", f"{r['title']} — {r['body']}").strip()
+                quotes.append(q[:240] + ("…" if len(q) > 240 else ""))
+    return {"count": count, "quotes": quotes}
+
+
 def _themes(neg: list[dict]) -> list[dict]:
     counts: Counter = Counter()
     quotes: dict[str, list[str]] = {}
@@ -55,7 +91,7 @@ def _llm(niche: Niche, neg: list[dict]) -> list[dict] | None:
     key = os.environ.get("GEMINI_API_KEY")
     if not key or len(neg) < 5:
         return None
-    corpus = "\n".join(f"- ({r['rating']}★, {r['plugin']}) {r['title']}: {r['body'][:400]}" for r in neg[:60])
+    corpus = "\n".join(f"- ({r['rating']}★, {r.get('plugin', '')}) {r['title']}: {r['body'][:400]}" for r in neg[:60])
     prompt = (f"These are recent 1-3 star reviews of the leading products in the niche '{niche.label}'.\n"
               "Group them into at most 4 specific, buildable unmet needs (jobs-to-be-done a new product "
               "could solve better). For each give: need (<=12 words), share (fraction of reviews), and one "
@@ -76,9 +112,14 @@ def _llm(niche: Niche, neg: list[dict]) -> list[dict] | None:
 
 def mine(niche: Niche, reviews_by_listing: dict[str, list[dict]]) -> dict:
     allr = [r for rs in reviews_by_listing.values() for r in rs]
-    neg = [r for r in allr if r["rating"] <= 3]
+    neg_raw = [r for r in allr if r["rating"] <= 3]
+    neg = [r for r in neg_raw if not _is_external_wall(f"{r['title']}. {r['body']}".lower())]
+    filtered = len(neg_raw) - len(neg)
     out = {"reviews_read": len(allr), "negative_reviews": len(neg),
-           "sources": list(reviews_by_listing.keys()), "themes": _themes(neg), "llm_needs": _llm(niche, neg),
+           "external_walls_filtered": filtered,
+           "sources": list(reviews_by_listing.keys()),
+           "workarounds": _workarounds(neg),
+           "themes": _themes(neg), "llm_needs": _llm(niche, neg),
            "method": "lexicon" + ("+llm" if os.environ.get("GEMINI_API_KEY") else "")}
     niche.unmet_needs = out
     return out

@@ -89,14 +89,18 @@ def pivots(test: dict) -> list[dict]:
 def default_card(platform: str, niche: dict) -> dict:
     """Pre-filled hypothesis card from the run (operator edits before locking)."""
     metric, thr = config.KILL_METRIC[platform]
+    s_metric, min_s = config.TEST_MIN_SAMPLE[platform]
     pb = niche.get("playbook") or {}
     m = niche.get("metrics") or {}
     wedge = (pb.get('wedge') or 'Build a clearly better product').rstrip('.')
     theory = (f"{m.get('underserved_share', 0):.0%} of this niche's demand sits on weak, abandoned or unproven "
               f"listings, so users are open to switching. Plan: {wedge[0].lower() + wedge[1:]}.")
+    p_eng = (niche.get("ev") or {}).get("odds_p50")
     return {"theory": theory,
             "hypothesis": f"If I ship the wedge and put it in front of the niche, I get ≥ {thr:g} {metric}.",
             "metric": metric, "threshold": thr,
+            "sample_metric": s_metric, "min_sample": min_s,
+            "p_user": round(float(p_eng), 3) if p_eng is not None else None,
             "deadline": (date.today() + timedelta(days=config.TEST_DAYS)).isoformat()}
 
 
@@ -113,12 +117,18 @@ def summary(platform: Optional[str] = None) -> dict:
         d["pivots"] = pivots(t) if t["status"] == "kill" else []
         d["overdue"] = t["status"] == "open" and t["deadline"] < date.today().isoformat()
         out_tests.append(d)
+    # Personal Brier calibration over followed-up tests with a locked p_user forecast
+    scored = [t for t in tests if t.get("p_user") is not None and t.get("traction") is not None]
+    personal_brier = (round(sum((float(t["p_user"]) - float(t["traction"])) ** 2 for t in scored) / len(scored), 4)
+                      if scored else None)
     import time
     months = max(1.0, (time.time() - first) / (30.4 * 86400)) if first else None
     return {"tests": out_tests, "calibration": cal,
             "counts": {"open": sum(t["status"] == "open" for t in tests),
                        "pass": sum(t["status"] == "pass" for t in tests),
-                       "kill": sum(t["status"] == "kill" for t in tests)},
+                       "kill": sum(t["status"] == "kill" for t in tests),
+                       "inconclusive": sum(t["status"] == "inconclusive" for t in tests)},
             "pass_rate": (sum(t["status"] == "pass" for t in closed) / len(closed)) if closed else None,
+            "personal_brier": personal_brier, "personal_brier_n": len(scored),
             "pace_per_month": round(len(tests) / months, 1) if months else None,
             "likelihoods": config.TEST_LIKELIHOOD}

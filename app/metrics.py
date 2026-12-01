@@ -96,6 +96,30 @@ def platform_risk(niche: Niche, platform: str) -> tuple[str, list[str]]:
     return "LOW", []
 
 
+def _author_key(l: Listing) -> str:
+    return (l.author or l.extra.get("username") or "").strip().lower()
+
+
+def _clone_density(L: list[Listing]) -> float:
+    """Fraction of listings with a title-token Jaccard >= CLONE_JACCARD match from another publisher."""
+    if len(L) < 2:
+        return 0.0
+    toks = [set(re.findall(r"[a-z0-9]{2,}", l.title.lower())) for l in L]
+    pubs = [_author_key(l) for l in L]
+    clones = 0
+    for i in range(len(L)):
+        if len(toks[i]) < 2:
+            continue
+        for j in range(len(L)):
+            if i == j or (pubs[i] and pubs[i] == pubs[j]) or len(toks[j]) < 2:
+                continue
+            jac = len(toks[i] & toks[j]) / len(toks[i] | toks[j])
+            if jac >= config.CLONE_JACCARD:
+                clones += 1
+                break
+    return clones / len(L)
+
+
 def measure(niche: Niche, platform: str) -> dict:
     L = niche.listings
     for l in L:
@@ -113,12 +137,31 @@ def measure(niche: Niche, platform: str) -> dict:
     coverage = (sum(w for _, w in mom_pairs) / D) if D > 0 else 0.0
     momentum = _wgeo(mom_pairs) if coverage >= 0.3 else None
 
+    pubs = {_author_key(l) for l in L if _author_key(l)}
+    top10 = sorted(L, key=lambda l: -l.demand)[:10]
+    dated_top10 = [l for l in top10 if l.added is not None]
+    p1_12 = (sum(1 for l in dated_top10 if (days_since(l.added) or 99999) <= 365) / len(dated_top10)) if len(dated_top10) >= min(5, len(top10)) and dated_top10 else None
+    p1_24 = (sum(1 for l in dated_top10 if (days_since(l.added) or 99999) <= 730) / len(dated_top10)) if len(dated_top10) >= min(5, len(top10)) and dated_top10 else None
+
     leader = max(L, key=lambda l: l.demand)
+    top3_share = sum(shares[:3])
+    monopoly = bool(top3_share >= config.MONOPOLY_TOP3_SHARE
+                    or (len(L) >= config.MONOPOLY_MIN_LISTINGS and hhi >= config.MONOPOLY_HHI))
+    clone_d = _clone_density(L)
+    hay = _niche_text(niche)
+    host_terms = [t for t in config.HOST_ABSORPTION_TERMS.get(platform, []) if _has_word(hay, t)]
+
     m: dict = {
         "listings": len(L),
+        "independent_publishers": len(pubs),
         "demand": D,
-        "top3_share": sum(shares[:3]),
+        "top3_share": top3_share,
         "hhi": hhi,
+        "monopoly_lockin": monopoly,
+        "clone_density": round(clone_d, 3),
+        "page1_newcomer_share_12m": round(p1_12, 3) if p1_12 is not None else None,
+        "page1_newcomer_share_24m": round(p1_24, 3) if p1_24 is not None else None,
+        "host_absorption_terms": host_terms,
         "effective_competitors": 1.0 / hhi if hhi > 0 else len(L),
         "quality_count": len(quality),
         "quality_demand_share": dshare(lambda l: l.status == "quality"),
@@ -189,6 +232,8 @@ def apply_gates(niche: Niche, platform: str) -> list[str]:
     failed = []
     if m["listings"] < g["min_listings"]:
         failed.append(f"Too few listings ({m['listings']} < {g['min_listings']}) to call it a niche")
+    if 0 < m.get("independent_publishers", 0) < config.MIN_INDEPENDENT_PUBLISHERS:
+        failed.append(f"Too few independent publishers ({m['independent_publishers']} < {config.MIN_INDEPENDENT_PUBLISHERS}) — one or two vendors dominate")
     if m["demand"] < g["min_demand"]:
         failed.append(f"Demand below floor ({m['demand']:,.0f} < {g['min_demand']:,} {unit})")
     if m["momentum"] is not None and m["momentum"] < g["min_momentum"]:
@@ -242,6 +287,14 @@ def apply_gates(niche: Niche, platform: str) -> list[str]:
     niche.gates_failed = failed
 
     flags = []
+    if m.get("monopoly_lockin"):
+        flags.append(f"Monopoly lock-in: top-3 hold {m['top3_share']:.0%} (HHI {m['hhi']:.2f}) — diagnostic warning")
+    if m.get("page1_newcomer_share_24m") == 0.0:
+        flags.append("Page-1 lock-in: 0% of top-10 demand leaders launched in the last 24 months")
+    if (m.get("clone_density") or 0.0) >= config.CLONE_DENSITY_FLAG:
+        flags.append(f"High clone density: {m['clone_density']:.0%} look-alike titles across publishers — commodity pricing risk")
+    if m.get("host_absorption_terms"):
+        flags.append(f"Host absorption risk: tied to {', '.join(m['host_absorption_terms'][:3])}, which can absorb add-on features")
     if saturated:
         flags.append(f"Crowded: {m['quality_count']} quality incumbents hold {1 - m['underserved_share']:.0%} of demand "
                      "(flag only — v4 time machine showed crowded areas still allow sub-niche newcomers)")
@@ -303,6 +356,42 @@ def apply_cohort_gates(niche: Niche, platform: str, platform_median_demand: floa
             niche.flags.append(f"Untested: only {c['entrants']} recent entrant(s) — odds come from the platform average")
         downgrade = {"HIGH": "MEDIUM", "MEDIUM": "LOW", "LOW": "LOW"}
         niche.metrics["confidence"] = downgrade[niche.metrics["confidence"]]
+
+
+def assign_lane(niche: Niche) -> str:
+    """Phase 2.1/2.5/5.4: Honest entry lane — never override a structural warning with 'safe_entry'."""
+    m = niche.metrics
+    c = m.get("cohort") or {}
+    reasons: list[str] = []
+    if c.get("entrants", 0) < config.UNTESTED_MAX_ENTRANTS:
+        m["lane"] = "early_wave"
+        m["lane_reasons"] = [f"tiny recent cohort ({c.get('entrants', 0)} < {config.UNTESTED_MAX_ENTRANTS})"]
+        return "early_wave"
+    if m.get("monopoly_lockin"):
+        reasons.append("monopoly lock-in")
+    if m.get("page1_newcomer_share_24m") == 0.0:
+        reasons.append("0% Page-1 newcomers (24m)")
+    if (m.get("clone_density") or 0.0) >= config.CLONE_DENSITY_FLAG:
+        reasons.append("high clone density")
+    if m.get("platform_risk") == "HIGH":
+        reasons.append("high platform risk")
+    if m.get("owner_hazard"):
+        reasons.append("platform owner active/roadmap")
+    if m.get("host_absorption_terms"):
+        reasons.append("host absorption risk")
+    if m.get("loose"):
+        reasons.append("loose cluster")
+    if m.get("unstable"):
+        reasons.append("unstable across seeds")
+    if reasons:
+        m["lane"] = "caution"
+        m["lane_reasons"] = reasons
+        if m.get("confidence") == "HIGH":
+            m["confidence"] = "MEDIUM"
+        return "caution"
+    m["lane"] = "safe_entry"
+    m["lane_reasons"] = []
+    return "safe_entry"
 
 
 def _niche_text(niche: Niche) -> str:

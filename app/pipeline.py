@@ -35,11 +35,15 @@ def _playbook(n: Niche, platform: str) -> dict:
     m = n.metrics
     unit = config.ECONOMICS[platform]["unit"]
     themes = (n.unmet_needs or {}).get("themes") or []
+    wa = (n.unmet_needs or {}).get("workarounds") or {}
     llm = (n.unmet_needs or {}).get("llm_needs") or []
     leader = m["leader"]
     c = m.get("cohort") or {}
     winners = c.get("winners") or []
-    if llm:
+    if wa.get("count", 0) > 0:
+        wedge = (f"Eliminate the manual workaround users are already hacking around {leader['title']} "
+                 f"({wa['count']} verified workaround review{'s' if wa['count'] != 1 else ''})")
+    elif llm:
         wedge = f"Solve “{llm[0]['need']}” better than {leader['title']}"
     elif themes:
         wedge = f"Beat incumbents on “{themes[0]['theme']}” ({themes[0]['share']:.0%} of negative reviews)"
@@ -75,7 +79,9 @@ def _apply_loose_flags(ns: list[Niche]) -> None:
     downgrade = {"HIGH": "MEDIUM", "MEDIUM": "LOW", "LOW": "LOW"}
     for n in ns:
         n.metrics["cohesion"] = n.cohesion
+        n.metrics["loose"] = False
         if n.cohesion <= cut:
+            n.metrics["loose"] = True
             n.flags.append("Loose niche (low text cohesion): listings may not compete directly")
             n.metrics["confidence"] = downgrade[n.metrics["confidence"]]
 
@@ -246,6 +252,12 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
                     n.metrics["unstable"] = True
                     n.flags.append(f"Unstable across random seeds ({hits}/{n_seeds} runs in top 10)")
 
+    # Phase 2.1 / 2.5 / 5.4: Honest entry lanes after all structural & stability flags are attached
+    for n in passed:
+        metrics.assign_lane(n)
+    lane_counts = {k: sum(1 for n in passed if n.metrics.get("lane") == k)
+                   for k in ("safe_entry", "caution", "early_wave")}
+
     ranked = sorted(passed, key=lambda n: n.ev["rank"])
     top = ranked[:TOP_CARDS]
     bt = plat.get("backtest") or {"status": "no data"}
@@ -256,7 +268,7 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
     rb = config.REGIME_BREAKS.get(platform)
     regime = (store.regime_tracking(platform, rb["since"], config.TRACTION[platform]) | {"note_rule": rb["note"]}
               if rb and not clock.is_frozen() else None)
-    tests_summary = calibration.summary(platform) if not skip_persist else {"tests": [], "counts": {"open": 0, "pass": 0, "kill": 0}, "calibration": {"active": False, "followups": 0, "needed": config.CALIBRATION_MIN_FOLLOWUPS, "multiplier": 1.0}, "pace_per_month": None}
+    tests_summary = calibration.summary(platform) if not skip_persist else {"tests": [], "counts": {"open": 0, "pass": 0, "kill": 0, "inconclusive": 0}, "calibration": {"active": False, "followups": 0, "needed": config.CALIBRATION_MIN_FOLLOWUPS, "multiplier": 1.0}, "pace_per_month": None}
     cal = tests_summary["calibration"]
     if bias:
         progress(f"Size bias: corr(log demand, EV) = {bias['corr_log_demand']:.2f}")
@@ -293,6 +305,7 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "elapsed_s": round(time.time() - t0, 1),
         "n_listings": len(listings), "n_niches": len(ns), "n_passed": len(passed),
+        "lanes": lane_counts,
         "unit": config.ECONOMICS[platform]["unit"],
         "active_ranker": active_ranker,
         "top": [niche_json(n) for n in top],

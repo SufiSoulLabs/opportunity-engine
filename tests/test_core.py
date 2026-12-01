@@ -10,8 +10,8 @@ from app.router import UnsupportedURL, route
 NOW = datetime.now(timezone.utc)
 
 
-def wp(id, installs, rating, n, days_ago, r12=(0, 0)):
-    return Listing("wordpress", id, id, id, f"https://wordpress.org/plugins/{id}/", "a", installs, rating, n,
+def wp(id, installs, rating, n, days_ago, r12=(0, 0), author=None):
+    return Listing("wordpress", id, id, id, f"https://wordpress.org/plugins/{id}/", author or f"author_{id}", installs, rating, n,
                    last_updated=NOW - timedelta(days=days_ago), added=NOW - timedelta(days=2000),
                    extra={"ratings": {"1": r12[0], "2": r12[1], "5": n}, "support_threads": 20,
                           "support_threads_resolved": 10})
@@ -457,3 +457,132 @@ def test_atlassian_connect_eol_is_weak_and_measured_price_drives_ev():
     n_lo.metrics["measured_price_25u"] = 20.0
     ev.simulate([n_hi, n_lo], "atlassian", {"p_ref": 0.1, "k": 4, "winner_demands": [200, 400], "owner_effect": {"hurts": False}})
     assert n_hi.ev["price_measured"] and n_hi.ev["if_works_mrr_p50"] > n_lo.ev["if_works_mrr_p50"] * 4
+
+
+# ---------------------------------------------------------------------------
+# v5.1: Empirical playbook upgrades
+# ---------------------------------------------------------------------------
+def test_cluster_dedupe_and_assign_remap():
+    from app import niches
+    # Build two nearly identical "qa testing" sub-groups plus 8 distinct other topics
+    ls = []
+    for i in range(12):
+        ls.append(Listing("atlassian", f"qa{i}", f"QA Test Management Suite {i}",
+                          f"qa test testing execution cases plans {i}", "u", f"v{i}", 500, 4.5, 20))
+    for g, kw in enumerate(["timesheet worklog billing", "gantt roadmap timeline", "calendar schedule events",
+                            "backup restore snapshot", "diagram flowchart bpmn", "poker sprint estimation",
+                            "pdf word export", "crm leads pipeline"]):
+        for j in range(5):
+            ls.append(Listing("atlassian", f"g{g}_{j}", f"{kw} {j}", f"{kw} {kw} {j}", "u", f"v{g}_{j}", 400, 4.5, 10))
+    ns, model = niches.build_niches(ls, "atlassian", seed=0)
+    labels = [n.label for n in ns]
+    assert len(labels) == len(set(labels)), f"Duplicate niche labels remain: {labels}"
+    out = model.assign([Listing("atlassian", "new_qa", "QA Test Cases", "qa test testing execution cases", "u", "vx", 10, None, 0)])
+    assert out[0] is None or out[0] in {n.id for n in ns}
+
+
+def test_min_publishers_gate_and_structural_lanes():
+    # Single-author spam cluster -> killed by independent_publishers < 3
+    spam = Niche(0, "spam", ["spam"], [wp(f"s{i}", 20_000, 3.5, 20, 30, author="one_vendor") for i in range(4)])
+    metrics.measure(spam, "wordpress")
+    metrics.apply_gates(spam, "wordpress")
+    assert any("independent publishers" in g for g in spam.gates_failed)
+
+    # Monopoly + look-alike clones + 0% Page-1 newcomers -> Caution lane, never Safe Entry
+    clones = [Listing("wordpress", f"c{i}", "Super Contact Form Builder Pro", "contact form", "u", f"dev{i}",
+                      100_000 if i == 0 else 1_000, 3.5, 20, last_updated=NOW - timedelta(days=30),
+                      added=NOW - timedelta(days=1200)) for i in range(6)]
+    n_caut = Niche(1, "forms", ["forms"], clones)
+    metrics.measure(n_caut, "wordpress")
+    metrics.apply_gates(n_caut, "wordpress")
+    n_caut.metrics["cohort"] = {"entrants": 12, "successes": 2, "obs": 2.0, "expected": 1.5}
+    assert n_caut.metrics["monopoly_lockin"]
+    assert n_caut.metrics["clone_density"] >= 0.55
+    assert n_caut.metrics["page1_newcomer_share_24m"] == 0.0
+    assert metrics.assign_lane(n_caut) == "caution"
+
+    # Tiny cohort -> Early-Wave Watchlist
+    n_ew = Niche(2, "tiny", ["tiny"], [wp(f"t{i}", 10_000, 3.5, 20, 30) for i in range(5)])
+    metrics.measure(n_ew, "wordpress")
+    n_ew.metrics["cohort"] = {"entrants": 2, "successes": 1, "obs": 1.0, "expected": 0.2}
+    assert metrics.assign_lane(n_ew) == "early_wave"
+
+    # Clean niche with diverse publishers, balanced share, recent Page-1 winner, >=5 entrants -> Safe Entry
+    clean_ls = [Listing("wordpress", f"ok{i}", f"Unique Tool Alpha{i} Beta{i}", f"tool{i}", "u", f"pub{i}",
+                        10_000, 3.5, 20, last_updated=NOW - timedelta(days=30),
+                        added=NOW - timedelta(days=200 if i == 0 else 1000)) for i in range(6)]
+    n_safe = Niche(3, "clean", ["clean"], clean_ls)
+    metrics.measure(n_safe, "wordpress")
+    metrics.apply_gates(n_safe, "wordpress")
+    n_safe.metrics["cohort"] = {"entrants": 10, "successes": 2, "obs": 2.0, "expected": 1.0}
+    assert metrics.assign_lane(n_safe) == "safe_entry"
+
+
+def test_pava_isotonic_age_curve_is_monotone():
+    from app import cohorts
+    # Non-monotone raw data (dip at 300d) must become strictly non-decreasing after PAVA
+    pts = ([(120.0, 0.0, 1.0)] * 18 + [(120.0, 1.0, 1.0)] * 2
+           + [(300.0, 0.0, 1.0)] * 19 + [(300.0, 1.0, 1.0)] * 1
+           + [(600.0, 0.0, 1.0)] * 14 + [(600.0, 1.0, 1.0)] * 6)
+    curve = cohorts.isotonic_age_curve(pts)
+    assert curve(120.0) <= curve(300.0) <= curve(600.0)
+    assert 0.0 < curve(120.0) < curve(600.0) < 0.95
+
+
+def test_backtest_logloss_publisher_bootstrap_and_calibration_status():
+    from app import cohorts
+    noise = cohorts.backtest(_bt_niches([1.0] * 16, lambda r, m: r.choice([0, 4, 8, 12]), seed=3))
+    assert noise["status"] == "ok"
+    assert "logloss" in noise and "logloss_gain" in noise
+    assert noise["calibration_status"] == "Ranking-Only"
+    assert "skill_ci_publisher" in noise
+
+
+def test_paid_only_helper():
+    from app import cohorts
+    a_paid = Listing("atlassian", "p", "P", "P", "u", "v", 100, 4.5, 5, extra={"payment": "atlassian"})
+    a_free = Listing("atlassian", "f", "F", "F", "u", "v", 100, 4.5, 5, extra={"payment": "free"})
+    w_any = wp("w1", 1000, 4.5, 10, 10)
+    assert cohorts._is_paid(a_paid, "atlassian") is True
+    assert cohorts._is_paid(a_free, "atlassian") is False
+    assert cohorts._is_paid(w_any, "wordpress") is None
+
+
+def test_reviews_external_wall_filter_and_strict_workarounds():
+    from app import reviews
+    n = Niche(0, "timesheet", ["timesheet"], [wp("p1", 10_000, 3.5, 20, 10)])
+    revs = {"p1": [
+        {"rating": 1, "title": "503 outage", "body": "Server down with 503 outage all morning."},
+        {"rating": 1, "title": "Buggy", "body": "Crashes every time I click save on a worklog."},
+        {"rating": 2, "title": "Had to hack it", "body": "Missing weekly approval so we are exporting to CSV and using spreadsheets instead."},
+    ]}
+    out = reviews.mine(n, revs)
+    assert out["external_walls_filtered"] == 1
+    assert out["negative_reviews"] == 2
+    assert out["workarounds"]["count"] == 1
+    assert "exporting to CSV" in out["workarounds"]["quotes"][0]
+    # Plain bug report alone must report 0 workarounds (strict matching)
+    out2 = reviews.mine(n, {"p1": [{"rating": 1, "title": "Broken", "body": "App crashes on load after update."}]})
+    assert out2["workarounds"]["count"] == 0
+
+
+def test_inconclusive_test_contract_and_personal_brier(tmp_db):
+    from app import calibration
+    store = tmp_db
+    _run_with(store)
+    card = {"run_id": "r1", "platform": "wordpress", "niche_label": "forms · contact",
+            "niche_keywords": ["contact form", "forms"], "p_engine": 0.04, "theory": "t", "hypothesis": "h",
+            "metric": "pre-orders", "threshold": 3, "deadline": "2026-12-13",
+            "sample_metric": "waitlist visitors", "min_sample": 150, "p_user": 0.25}
+    tid = store.create_test(card)
+    assert store.get_test(tid)["intact"]
+    # Sample reached (20) < min_sample (150) -> Inconclusive, does NOT update niche odds
+    closed = store.close_test(tid, 0, "barely any traffic", sample_reached=20)
+    assert closed["status"] == "inconclusive"
+    s = calibration.summary("wordpress")
+    assert s["counts"]["inconclusive"] == 1
+    assert s["tests"][0]["niche_posterior"]["posterior"] == pytest.approx(0.04)
+    # Tampering with locked min_sample breaks hash integrity
+    with store.conn() as c:
+        c.execute("UPDATE tests SET min_sample=10 WHERE id=?", (tid,))
+    assert not store.get_test(tid)["intact"]

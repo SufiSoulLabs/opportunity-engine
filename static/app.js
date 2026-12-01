@@ -60,12 +60,19 @@
 
   function render(res) {
     current = res;
+    const ln = res.lanes || {};
+    const laneLine = res.lanes
+      ? ` · <span class="tag ${ln.safe_entry ? "tag-high" : "tag-low"}">${ln.safe_entry || 0} safe entry</span> <span class="tag tag-assume">${ln.caution || 0} caution</span> <span class="tag tag-measured">${ln.early_wave || 0} early-wave</span>`
+      : "";
+    const emptySafe = res.lanes && ln.safe_entry === 0 && res.n_passed > 0
+      ? `<p class="muted small" style="margin-top:6px"><b>0 Safe Entry niches</b> cleared every structural check in this broad scan. Don't relax the gate — inspect Caution flags below, test an Early-Wave niche directly, or narrow with Focus.</p>` : "";
     $("#summary").innerHTML = `
       <div>
         <h2>${esc(res.label)}</h2>
         <div class="funnel"><b>${res.n_listings.toLocaleString()}</b> listings <span class="arrow">→</span>
-          <b>${res.n_niches}</b> niches <span class="arrow">→</span> <b>${res.n_passed}</b> pass gates
+          <b>${res.n_niches}</b> niches <span class="arrow">→</span> <b>${res.n_passed}</b> pass gates${laneLine}
           <span class="arrow">→</span> ranked by <b>${esc(res.assumptions.rank_by)}</b></div>
+        ${emptySafe}
       </div>
       <div class="funnel">${res.elapsed_s}s · ${esc(res.generated_at.replace("T", " ").replace("Z", " UTC"))}</div>
       ${diagnostics(res)}`;
@@ -81,8 +88,9 @@
     }
 
     $("#ranked-count").textContent = res.ranked.length;
-    $("#ranked-table").innerHTML = `<thead><tr><th>#</th><th>Niche</th><th>Demand</th><th>Displaceable</th><th>Momentum</th><th>Quality inc.</th><th>Entrants won</th><th>Odds</th><th>If it works</th><th>E[MRR] P25</th><th>Top-3</th><th>Conf.</th></tr></thead><tbody>` +
-      res.ranked.map((n) => `<tr><td class="num">${n.ev.rank}</td><td>${esc(n.label)}</td><td class="num">${num(n.metrics.demand)}</td>
+    const laneTag = (l) => l === "safe_entry" ? `<span class="tag tag-high">safe entry</span>` : l === "early_wave" ? `<span class="tag tag-measured">early-wave</span>` : l === "caution" ? `<span class="tag tag-assume">caution</span>` : "";
+    $("#ranked-table").innerHTML = `<thead><tr><th>#</th><th>Niche</th><th>Lane</th><th>Demand</th><th>Displaceable</th><th>Momentum</th><th>Quality inc.</th><th>Entrants won</th><th>Odds</th><th>If it works</th><th>E[MRR] P25</th><th>Top-3</th><th>Conf.</th></tr></thead><tbody>` +
+      res.ranked.map((n) => `<tr><td class="num">${n.ev.rank}</td><td>${esc(n.label)}</td><td>${laneTag(n.metrics.lane)}</td><td class="num">${num(n.metrics.demand)}</td>
         <td class="num">${pct(n.metrics.underserved_share)}</td><td class="num">${mom(n.metrics.momentum)}</td>
         <td class="num">${n.metrics.quality_count}</td><td class="num">${record(n.metrics.cohort)}</td><td class="num">${odds(n.ev.odds_p50)}</td>
         <td class="num">${usd(n.ev.if_works_mrr_p50)}</td><td class="num">${usd(n.ev.mrr_p25)}</td><td class="num">${pct(n.ev.top_k_stability)}</td><td>${conf(n.metrics.confidence)}</td></tr>`).join("") + "</tbody>";
@@ -111,6 +119,7 @@
   function winners(c, unit) {
     if (!c || !c.winners || !c.winners.length) return "";
     return `<h3>Recent entrants who broke through</h3><table class="comp">${c.winners.map((w) => `<tr><td><a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(w.title.slice(0, 56))}</a>
+      ${w.paid === true ? `<span class="tag tag-measured">paid</span>` : w.paid === false ? `<span class="tag tag-assume">free</span>` : ""}
       ${w.added ? `<span class="muted small"> · added ${esc(w.added)}</span>` : ""}</td><td class="num">${num(w.demand)}</td><td class="num">${stars(w.rating)}</td></tr>`).join("")}</table>`;
   }
 
@@ -119,10 +128,13 @@
     const br = res.base_rates, bt = res.backtest || {}, sb = res.size_bias || {}, oe = res.owner_effect || {};
     const f3 = (x) => (x == null ? "—" : (x >= 0 ? "+" : "") + x.toFixed(3));
     const ci = (c) => (c ? `${f3(c[0])}…${f3(c[1])}` : "—");
+    const calTag = bt.calibration_status
+      ? ` <span class="tag ${bt.calibration_status === "Calibrated" ? "tag-high" : "tag-assume"}">${esc(bt.calibration_status)}</span>` : "";
+    const llTxt = bt.logloss_gain != null ? ` · Log-Loss gain ${f3(bt.logloss_gain)}` : "";
     const btTxt = bt.status === "ok"
-      ? `<b class="${bt.skill ? "up" : "down"}">${bt.skill ? "niche history has measurable skill" : "no measurable niche skill"}</b>: out-of-sample Brier skill ${f3(bt.brier_skill)} (${bt.ci_level || 90}% CI ${ci(bt.skill_ci)}), ${bt.configs_tried ?? "?"} settings tried
-         <br><span class="muted small">AUC ${bt.auc != null ? bt.auc.toFixed(2) : "—"} vs ${bt.auc_age_only != null ? bt.auc_age_only.toFixed(2) : "—"} age-only (lift CI ${ci(bt.auc_lift_ci)}) · ${bt.entrants.toLocaleString()} entrants in ${bt.niches} niches${bt.murphy_diagnosis ? ` · ${esc(bt.murphy_diagnosis)}` : ""}</span>`
-      : `not enough history (${esc(bt.status || "n/a")})`;
+      ? `<b class="${bt.skill ? "up" : "down"}">${bt.skill ? "niche history has measurable skill" : "no measurable niche skill"}</b>${calTag}: out-of-sample Brier skill ${f3(bt.brier_skill)} (${bt.ci_level || 90}% CI ${ci(bt.skill_ci)}${llTxt})
+         <br><span class="muted small">AUC ${bt.auc != null ? bt.auc.toFixed(2) : "—"} vs ${bt.auc_age_only != null ? bt.auc_age_only.toFixed(2) : "—"} age-only · ${bt.entrants.toLocaleString()} entrants in ${bt.niches} niches${bt.publishers ? ` (${bt.publishers} publishers)` : ""}${bt.murphy_diagnosis ? ` · ${esc(bt.murphy_diagnosis)}` : ""}</span>`
+      : `not enough history (${esc(bt.status || "n/a")})${calTag}`;
     const cr = br.crawl || {};
     const covTxt = cr.crawled
       ? `<b>${pct(cr.coverage)}</b> of listings read (${cr.crawled.toLocaleString()}${cr.reported_total ? ` of ${cr.reported_total.toLocaleString()} reported` : ""})
@@ -134,12 +146,14 @@
         : esc(rg.status)}</span>` : "";
     const oeTxt = oe.verdict ? `${esc(oe.verdict)}` : "";
     const ts = res.tests, tc = ts && ts.calibration;
-    const tsTxt = ts ? `${ts.counts.open} open · ${ts.counts.pass} passed · ${ts.counts.kill} killed${ts.pace_per_month != null ? ` · ${ts.pace_per_month}/month` : ""}
+    const tsTxt = ts ? `${ts.counts.open} open · ${ts.counts.pass} passed · ${ts.counts.kill} killed${ts.counts.inconclusive ? ` · ${ts.counts.inconclusive} inconclusive` : ""}${ts.pace_per_month != null ? ` · ${ts.pace_per_month}/month` : ""}
        <br><span class="muted small">${tc.active ? `personal calibration active: ×${tc.multiplier} (${tc.observed} of ${tc.predicted} predicted reached traction)` : `personal calibration unlocks after ${tc.needed} passed tests with a traction follow-up (${tc.followups}/${tc.needed})`}</span>` : "";
     const tn = res.test_next && res.test_next[0];
     const tnTxt = tn ? `<b>${esc(tn.label)}</b><br><span class="muted small">Weitzman Pandora rule (wide upside beats dull safe bets when a test only costs 2 weeks)</span>` : "";
+    const paidBase = br.paid_p_ref != null && br.paid_entrants
+      ? `<br><span class="muted small">Paid-only newcomers: ${br.paid_successes}/${br.paid_entrants} won (${odds(br.paid_p_ref)} at 18m)</span>` : "";
     return `<div class="diag">
-      <div><span class="k">Platform base rate</span>${br.successes ?? 0} of ${(br.entrants ?? 0).toLocaleString()} newcomers from the last 2 years reached traction; <b>${odds(br.p_ref)}</b> of those aged 1–2 years did</div>
+      <div><span class="k">Platform base rate</span>${br.successes ?? 0} of ${(br.entrants ?? 0).toLocaleString()} newcomers from the last 2 years reached traction; <b>${odds(br.p_ref)}</b> at 18m (${br.age_model === "isotonic_pava" ? "PAVA" : "buckets"})${paidBase}</div>
       <div><span class="k">Backtest (niche history → today)</span>${btTxt}</div>
       <div><span class="k">Size bias</span>corr(log demand, ranking) = <b>${sb.corr_log_demand != null ? sb.corr_log_demand.toFixed(2) : "—"}</b> ${sb.corr_odds != null ? `<br><span class="muted small">from odds ${sb.corr_odds.toFixed(2)} (should be ≈0) · from payoff ${sb.corr_payoff.toFixed(2)} (bigger niches pay more)</span>` : ""}</div>
       <div><span class="k">Data coverage</span>${covTxt}</div>
@@ -158,34 +172,48 @@
       <div class="range-track"></div>
       <div class="range-band" style="left:${x(ev.mrr_p10)}%;width:${Math.max(1, x(ev.mrr_p90) - x(ev.mrr_p10))}%"></div>
       <div class="range-mark p25" style="left:${x(ev.mrr_p25)}%"><span>P25</span></div>
-      <div class="range-mark" style="left:${x(ev.mrr_p50)}%"><span>P50</span></div>
+      <div class="range-mark p50" style="left:${x(ev.mrr_p50)}%"><span>P50</span></div>
     </div><div class="range-axis"><span>${usd(lo)}</span><span>log scale · shared across cards</span><span>${usd(hi)}</span></div>`;
   }
 
   function card(n, res, lo, hi) {
     const m = n.metrics, e = n.ev, pb = n.playbook || {}, un = n.unmet_needs || {};
     const unit = res.unit;
-    const themes = (un.llm_needs && un.llm_needs.length)
+    const isLlm = Boolean(un.llm_needs && un.llm_needs.length);
+    const themes = isLlm
       ? un.llm_needs.map((t) => ({ theme: t.need, share: +t.share || 0, quotes: [t.quote] }))
       : (un.themes || []);
+    const wa = un.workarounds;
+    const waHtml = wa != null
+      ? `<h3>Verified workarounds <span class="tag tag-measured">${wa.count} found</span></h3>` +
+        (wa.count > 0
+          ? wa.quotes.map((q) => `<p class="quote">“${esc(q)}”</p>`).join("")
+          : `<p class="muted small">0 strict workarounds matched in recent reviews (plain complaints shown below).</p>`)
+      : "";
+    const extNote = un.external_walls_filtered ? ` · ${un.external_walls_filtered} external-wall filtered` : "";
     const momS = m.momentum == null ? "unmeasured" : (res.platform === "wordpress" ? "180d downloads vs median" : "recent users vs median");
     const growth = m.snapshot_growth != null ? `<div class="s">${m.snapshot_growth >= 0 ? "+" : ""}${pct(m.snapshot_growth)} since snapshot ${Math.round(m.snapshot_age_days)}d ago</div>` : `<div class="s">${momS}</div>`;
+    const laneBadge = m.lane === "safe_entry" ? `<span class="tag tag-high">safe entry</span>`
+      : m.lane === "early_wave" ? `<span class="tag tag-measured">early-wave</span>`
+      : m.lane === "caution" ? `<span class="tag tag-assume" title="${esc((m.lane_reasons || []).join(", "))}">caution</span>` : "";
     const tnTag = e.test_next_rank != null ? `<span class="tag ${e.test_next_rank <= 3 ? "tag-high" : "tag-measured"}" title="Weitzman Pandora's-box test order">test next #${e.test_next_rank}</span>` : "";
     const unstTag = m.unstable ? `<span class="tag tag-low" title="Appeared in top 10 in fewer than 3 of 5 random seeds">unstable</span>` : "";
     const engSub = res.active_ranker && res.active_ranker !== "engine" && e.engine_rank ? `<span class="stability">engine #${e.engine_rank}</span>` : "";
+    const paidSub = m.cohort && m.cohort.paid_entrants != null ? ` · paid ${m.cohort.paid_successes}/${m.cohort.paid_entrants}` : "";
+    const p1Sub = m.page1_newcomer_share_24m != null ? ` · Page-1 24m ${pct(m.page1_newcomer_share_24m)}` : "";
     return `<article class="card">
       <div class="card-head">
         <div class="rank">${e.rank}</div>
         <div><h2 class="card-title">${esc(n.label)}</h2><p class="thesis">${esc(pb.thesis || "")}</p></div>
-        <div class="head-right">${tnTag}${unstTag}${conf(m.confidence)}<span class="tag tag-measured">measured</span>
+        <div class="head-right">${laneBadge}${tnTag}${unstTag}${conf(m.confidence)}<span class="tag tag-measured">measured</span>
           ${engSub}<span class="stability">top-3 in <b>${pct(e.top_k_stability)}</b> of sims</span></div>
       </div>
       <div class="metrics">
         <div class="metric"><div class="k">Demand</div><div class="v">${num(m.demand)}</div><div class="s">${esc(unit)}</div></div>
         <div class="metric"><div class="k">Displaceable</div><div class="v">${pct(m.underserved_share)}</div><div class="s">${num(m.displaceable_demand)} ${esc(unit.split(" ").pop())}</div></div>
         <div class="metric"><div class="k">Momentum</div><div class="v">${mom(m.momentum)}</div>${growth}</div>
-        <div class="metric"><div class="k">Quality incumbents</div><div class="v">${m.quality_count}<span class="muted" style="font-size:14px"> / ${m.listings}</span></div><div class="s">top-3 hold ${pct(m.top3_share)}</div></div>
-        <div class="metric"><div class="k">Entrants who won</div><div class="v">${record(m.cohort)}</div><div class="s">${m.cohort && m.cohort.expected != null ? `vs ${m.cohort.expected.toFixed(1)} expected for their age` : "no cohort data"}</div></div>
+        <div class="metric"><div class="k">Quality incumbents</div><div class="v">${m.quality_count}<span class="muted" style="font-size:14px"> / ${m.listings}</span></div><div class="s">top-3 hold ${pct(m.top3_share)}${p1Sub}</div></div>
+        <div class="metric"><div class="k">Entrants who won</div><div class="v">${record(m.cohort)}</div><div class="s">${m.cohort && m.cohort.expected != null ? `vs ${m.cohort.expected.toFixed(1)} expected${paidSub}` : "no cohort data"}</div></div>
         <div class="metric"><div class="k">Platform risk</div><div class="v ${m.platform_risk === "LOW" ? "" : m.platform_risk === "HIGH" ? "down" : ""}">${m.platform_risk}</div><div class="s">${esc((m.platform_risk_terms || []).slice(0, 3).join(", ") || "no triggers")}</div></div>
       </div>
       <div class="ev">
@@ -202,7 +230,8 @@
         <div class="col">
           <h3>Wedge</h3><p class="wedge">${esc(pb.wedge || "")}</p>
           ${n.structural_gaps.length ? `<h3>Gap evidence</h3><ul class="gaps">${n.structural_gaps.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
-          ${themes.length ? `<h3>Complaints in ${un.negative_reviews} recent negative reviews ${un.method && un.method.includes("llm") ? "(LLM-grouped)" : ""}</h3>` +
+          ${waHtml}
+          ${themes.length ? `<h3>Complaints in ${un.negative_reviews} fixable negative reviews ${isLlm ? `<span class="tag tag-assume">LLM-inferred</span>` : ""}<span class="muted small">${extNote}</span></h3>` +
             themes.slice(0, 3).map((t) => `<div class="theme"><div class="theme-head"><span>${esc(t.theme)}</span><span class="muted">${pct(t.share)}</span></div>
               <div class="bar"><i style="width:${Math.round(t.share * 100)}%"></i></div>${t.quotes && t.quotes[0] ? `<p class="quote">“${esc(t.quotes[0])}”</p>` : ""}</div>`).join("") : ""}
           ${n.flags.length ? `<h3>Flags</h3><ul class="flags">${n.flags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : ""}
@@ -235,7 +264,10 @@
     const f = $("#test-form");
     $("#test-niche").textContent = label;
     $("#test-odds").textContent = odds(d.p_engine);
-    ["theory", "hypothesis", "metric", "threshold", "deadline"].forEach((k) => (f.elements[k].value = d[k]));
+    ["theory", "hypothesis", "metric", "threshold", "deadline", "sample_metric", "min_sample"].forEach((k) => {
+      if (f.elements[k]) f.elements[k].value = d[k] ?? "";
+    });
+    if (f.elements.p_user_pct) f.elements.p_user_pct.value = d.p_user != null ? Math.round(d.p_user * 100) : "";
     f.dataset.label = label;
     $("#test-msg").textContent = "";
     $("#test-dialog").showModal();
@@ -244,8 +276,12 @@
   $("#test-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.currentTarget, el = f.elements;
+    const ms = el.min_sample && el.min_sample.value !== "" ? parseFloat(el.min_sample.value) : null;
+    const pu = el.p_user_pct && el.p_user_pct.value !== "" ? parseFloat(el.p_user_pct.value) / 100.0 : null;
     const body = { run_id: current.run_id, niche_label: f.dataset.label, theory: el.theory.value, hypothesis: el.hypothesis.value,
-      metric: el.metric.value, threshold: parseFloat(el.threshold.value), deadline: el.deadline.value };
+      metric: el.metric.value, threshold: parseFloat(el.threshold.value), deadline: el.deadline.value,
+      sample_metric: el.sample_metric && el.sample_metric.value.trim() ? el.sample_metric.value.trim() : null,
+      min_sample: ms, p_user: pu };
     const r = await fetch("/api/tests", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!r.ok) { $("#test-msg").textContent = (await r.json()).detail || "Couldn't save"; return; }
     $("#test-dialog").close();
@@ -255,24 +291,30 @@
 
   async function openTests() {
     const s = await (await fetch("/api/tests")).json(), c = s.calibration;
-    const head = `<p class="small">${s.counts.open} open · ${s.counts.pass} passed · ${s.counts.kill} killed${s.pace_per_month != null ? ` · ${s.pace_per_month} per month` : ""}.
+    const incTxt = s.counts.inconclusive ? ` · ${s.counts.inconclusive} inconclusive` : "";
+    const brierTxt = s.personal_brier != null ? ` · Your Brier score: <b>${s.personal_brier.toFixed(3)}</b> (${s.personal_brier_n} scored)` : "";
+    const head = `<p class="small">${s.counts.open} open · ${s.counts.pass} passed · ${s.counts.kill} killed${incTxt}${s.pace_per_month != null ? ` · ${s.pace_per_month} per month` : ""}${brierTxt}.
       ${c.active ? `Personal calibration is <b>active</b> (×${c.multiplier}).` : `Personal calibration unlocks after <b>${c.needed}</b> passed tests with a traction follow-up (${c.followups} so far). At ~2 tests a month, that's roughly a year.`}</p>
       <p class="muted small">A pass is assumed to happen ${Math.round(s.likelihoods.pass_if_success * 100)}% of the time when the niche is real and ${Math.round(s.likelihoods.pass_if_fail * 100)}% when it isn't (an assumption, not measured).</p>`;
     const row = (t) => {
       const post = t.niche_posterior;
       const status = t.status === "open" ? `<span class="tag ${t.overdue ? "tag-low" : "tag-assume"}">${t.overdue ? "overdue" : "open"}</span>`
+        : t.status === "inconclusive" ? `<span class="tag tag-assume">inconclusive</span>`
         : `<span class="tag ${t.status === "pass" ? "tag-high" : "tag-low"}">${t.status === "pass" ? "passed" : "killed"}</span>`;
       let act = "";
       if (t.status === "open") act = `<div class="tact"><input type="number" step="any" placeholder="${esc(t.metric)}" data-val="${t.id}" aria-label="Result value">
+          ${t.min_sample != null ? `<input type="number" step="any" placeholder="sample (${esc(t.sample_metric || "n")})" data-samp="${t.id}" aria-label="Sample reached">` : ""}
           <input type="text" placeholder="notes (optional)" data-notes="${t.id}" aria-label="Notes"><button class="btn-ghost" data-close="${t.id}">Record result</button></div>`;
       else if (t.status === "pass" && t.traction == null) act = `<div class="tact"><span class="small">Did it reach traction later?</span>
           <button class="btn-ghost pass" data-trac="${t.id}" data-yes="1">Yes</button><button class="btn-ghost killb" data-trac="${t.id}" data-yes="0">No</button></div>`;
       else if (t.status === "pass") act = `<div class="small">Traction: <b>${t.traction ? "yes" : "no"}</b></div>`;
       const piv = t.pivots && t.pivots.length ? `<div class="small">Nearby niches to try next: ${t.pivots.map((p) => `<b>${esc(p.label)}</b> (#${p.rank}, odds ${odds(p.odds)})`).join(" · ")}</div>` : "";
+      const minSTxt = t.min_sample != null ? ` · min sample ≥ ${t.min_sample} ${esc(t.sample_metric || "")}${t.sample_reached != null ? ` (reached <b>${t.sample_reached}</b>)` : ""}` : "";
+      const puTxt = t.p_user != null ? ` · your odds ${odds(t.p_user)}` : "";
       return `<li class="trow"><div class="thead"><b>${esc(t.niche_label)}</b> ${status}
           <span class="tag ${t.intact ? "tag-measured" : "tag-low"}" title="Card hash ${esc(t.card_hash)}">${t.intact ? "locked ✓" : "edited!"}</span></div>
         <div class="small">${esc(t.hypothesis)}</div>
-        <div class="muted small">pass if ≥ ${t.threshold} ${esc(t.metric)} by ${esc(t.deadline)}${t.result_value != null ? ` · got <b>${t.result_value}</b>` : ""}
+        <div class="muted small">pass if ≥ ${t.threshold} ${esc(t.metric)} by ${esc(t.deadline)}${minSTxt}${puTxt}${t.result_value != null ? ` · got <b>${t.result_value}</b>` : ""}
           ${post ? ` · odds ${odds(post.prior)} → <b>${odds(post.posterior)}</b>` : ""}</div>${act}${piv}</li>`;
     };
     $("#tests-body").innerHTML = head + (s.tests.length ? `<ul class="tests">${s.tests.map(row).join("")}</ul>`
@@ -280,8 +322,10 @@
     $("#tests-body").querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", async () => {
       const id = b.dataset.close, v = $(`[data-val="${id}"]`).value;
       if (v === "") return;
+      const se = $(`[data-samp="${id}"]`);
+      const sr = se && se.value !== "" ? parseFloat(se.value) : null;
       const r = await fetch(`/api/tests/${id}/result`, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ value: parseFloat(v), notes: $(`[data-notes="${id}"]`).value || null }) });
+        body: JSON.stringify({ value: parseFloat(v), sample_reached: sr, notes: $(`[data-notes="${id}"]`).value || null }) });
       if (!r.ok) alert((await r.json()).detail);
       openTests();
     }));
