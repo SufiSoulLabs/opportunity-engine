@@ -193,6 +193,9 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
 
     if platform == "apify":
         metrics.assign_apify_momentum(listings)
+    elif platform == "atlassian":
+        ranks = await atlassian.marketplace_ranks(progress)
+        metrics.assign_atlassian_ranks(listings, ranks)
 
     progress("Clustering listings into niches (TF-IDF + k-means)")
     scope_words = set(re.findall(r"[a-z0-9]+", (target.value or "").lower())) if target.mode in ("search", "tag") else set()
@@ -298,6 +301,9 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
 
     ranked = sorted(passed, key=lambda n: n.ev["rank"])
     top = ranked[:TOP_CARDS]
+    # Also mine reviews for top-3 Safe Entry niches outside top-5 so the Safe Entry UI filter shows full cards
+    safe_extra = [n for n in ranked[TOP_CARDS:] if n.metrics.get("lane") == "safe_entry"][:3]
+    review_targets = top + safe_extra
     bt = plat.get("backtest") or {"status": "no data"}
     bias = ev.size_bias(ns)
     if bt.get("status") == "ok":
@@ -311,14 +317,14 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
     if bias:
         progress(f"Size bias: corr(log demand, EV) = {bias['corr_log_demand']:.2f}")
 
-    if platform in ("wordpress", "atlassian") and top and not skip_reviews:
-        progress("Reading incumbents' recent reviews for the top niches")
-        slugs = [l.id for n in top for l in sorted(n.listings, key=lambda l: -l.demand)[:4]]
+    if platform in ("wordpress", "atlassian") and review_targets and not skip_reviews:
+        progress("Reading incumbents' recent reviews for the top & Safe Entry niches")
+        slugs = [l.id for n in review_targets for l in sorted(n.listings, key=lambda l: -l.demand)[:4]]
         revs = await (wordpress.recent_reviews(slugs) if platform == "wordpress" else atlassian.recent_reviews(slugs))
-        for n in top:
+        for n in review_targets:
             mine_for = {l.id: revs.get(l.id, []) for l in sorted(n.listings, key=lambda l: -l.demand)[:4]}
             await asyncio.to_thread(reviews.mine, n, mine_for)
-    for n in top:
+    for n in ranked:
         n.playbook = _playbook(n, platform)
 
     if not skip_persist and not clock.is_frozen():

@@ -236,6 +236,14 @@ table.data tr:hover td { background: var(--paper); }
 .pos-row input { flex: 1; font: 13px var(--sans); padding: 7px 10px; border: 1px solid var(--rule); border-radius: 8px; background: #fff; color: var(--ink); }
 .pos-out { margin-top: 8px; font-size: 12.5px; color: var(--ink-2); }
 .warn-inline { color: #9a5b00; font-size: 12.5px; margin: 0; }
+.lane-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.lane-pill { font: 500 12px var(--sans); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--rule-2); background: var(--card); color: var(--ink-2); cursor: pointer; transition: all .15s; }
+.lane-pill:hover { border-color: var(--ink); color: var(--ink); }
+.lane-pill.on { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.lane-pill.lane-safe.on { background: var(--green); border-color: var(--green); color: #fff; }
+.lane-pill.lane-caution.on { background: var(--amber); border-color: var(--amber); color: #fff; }
+.lane-pill.lane-early.on { background: var(--blue); border-color: var(--blue); color: #fff; }
+.empty-lane { background: var(--card); border: 1px dashed var(--rule-2); border-radius: var(--radius); padding: 20px 22px; color: var(--ink-2); font-size: 14px; }
 
 @media (max-width: 860px) {
   .metrics { grid-template-columns: repeat(2, 1fr); }

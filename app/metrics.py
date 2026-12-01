@@ -71,6 +71,17 @@ def assign_wp_momentum(listings: list[Listing], trends: dict[str, float]) -> Non
             l.momentum = _clip(trends[l.id] / med)
 
 
+def assign_atlassian_ranks(listings: list[Listing], ranks: dict[str, dict[str, int]]) -> None:
+    """Attach official Atlassian Cloud top-500 trending & top-grossing ranks to listings."""
+    tr = ranks.get("trending") or {}
+    tg = ranks.get("top_grossing") or {}
+    for l in listings:
+        if l.id in tr:
+            l.extra["trending_rank"] = int(tr[l.id])
+        if l.id in tg:
+            l.extra["top_grossing_rank"] = int(tg[l.id])
+
+
 # ----------------------------------------------------------------------------
 # Niche level
 # ----------------------------------------------------------------------------
@@ -211,6 +222,9 @@ def measure(niche: Niche, platform: str) -> dict:
             m["avg_rating"] = sum(l.rating * l.demand for l in rated) / w
         if platform == "atlassian":
             m["new_entrant_share"] = dshare(lambda l: (days_since(l.added) or 99999) <= 3 * 365)
+            m["trending_count"] = sum(1 for l in L if l.extra.get("trending_rank"))
+            m["top_grossing_count"] = sum(1 for l in L if l.extra.get("top_grossing_rank"))
+            m["top_grossing_share"] = dshare(lambda l: bool(l.extra.get("top_grossing_rank")))
         else:
             m["new_entrant_share"] = dshare(
                 lambda l: l.extra.get("users_total", 0) <= 1.5 * max(l.extra.get("users90", 0), 1))

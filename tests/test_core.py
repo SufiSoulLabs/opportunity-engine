@@ -682,3 +682,70 @@ def test_positioning_api_endpoint(tmp_db):
     assert r.status_code == 200
     body = r.json()
     assert "sim_top" in body and "distinctiveness" in body and "verdict" in body
+
+
+# ---------------------------------------------------------------------------
+# v5.3: SVD-LSA stability, Atlassian official ranks, Safe Entry full playbooks
+# ---------------------------------------------------------------------------
+def test_svd_lsa_build_niches_and_assign_consistency():
+    from app import niches
+    topics = [
+        ("gantt roadmap timeline schedule", "gantt"),
+        ("timesheet worklog billing hours", "time"),
+        ("diagram flowchart bpmn uml", "diag"),
+        ("backup restore snapshot archive", "bak"),
+        ("poker estimation agile sprint", "pok"),
+        ("pdf word excel export report", "exp"),
+        ("crm leads sales pipeline deals", "crm"),
+        ("qa test cases execution matrix", "qa"),
+        ("asset inventory cmdb hardware", "cmdb"),
+        ("calendar booking events shift", "cal"),
+    ]
+    ls = [
+        Listing("atlassian", f"{pfx}{i}", f"{txt} app {i}", f"{txt} cloud tool {i}", "u", f"v{pfx}{i}", 500, 4.5, 10)
+        for txt, pfx in topics for i in range(6)
+    ]
+    ns0, m0 = niches.build_niches(ls, "atlassian", seed=0)
+    ns1, _ = niches.build_niches(ls, "atlassian", seed=1)
+    assert m0.svd is not None
+    assert len(ns0) >= 6 and len(ns1) >= 6
+    # Assigning a new item through vec -> svd -> normalize -> km must map into the matching cluster
+    probe = Listing("atlassian", "probe", "Gantt Roadmap Timeline", "gantt roadmap timeline schedule", "u", "vp", 10, None, 0)
+    cid = m0.assign([probe])[0]
+    assert cid is not None
+    by_id = {n.id: n for n in ns0}
+    assert any(k in by_id[cid].label for k in ("gantt", "roadmap", "timeline", "schedule"))
+
+
+def test_assign_atlassian_ranks_and_niche_counts():
+    ls = [
+        Listing("atlassian", f"k{i}", f"App {i}", f"desc {i}", "u", f"v{i}", 500, 4.5, 10,
+                last_updated=NOW - timedelta(days=10), added=NOW - timedelta(days=200))
+        for i in range(4)
+    ]
+    metrics.assign_atlassian_ranks(ls, {"top_grossing": {"k0": 12, "k2": 140}, "trending": {"k2": 45}})
+    assert ls[0].extra["top_grossing_rank"] == 12
+    assert ls[2].extra["trending_rank"] == 45
+    assert "top_grossing_rank" not in ls[1].extra
+    n = Niche(0, "test", ["test"], ls)
+    metrics.measure(n, "atlassian")
+    assert n.metrics["top_grossing_count"] == 2
+    assert n.metrics["trending_count"] == 1
+    assert n.metrics["top_grossing_share"] == pytest.approx(0.5)
+
+
+def test_playbook_generated_for_ranked_safe_entry_niches():
+    from app import pipeline
+    ls = [
+        Listing("atlassian", f"k{i}", f"Unique Tool Alpha{i}", f"tool {i}", "u", f"pub{i}", 500, 3.5, 20,
+                last_updated=NOW - timedelta(days=20), added=NOW - timedelta(days=200 if i == 0 else 900))
+        for i in range(5)
+    ]
+    n = Niche(0, "capacity · sprint", ["capacity", "sprint"], ls)
+    metrics.measure(n, "atlassian")
+    metrics.apply_gates(n, "atlassian")
+    _cohort(n, 10, 2, winners=[150, 250])
+    n.metrics["lane"] = metrics.assign_lane(n)
+    ev.simulate([n], "atlassian", {"p_ref": 0.1, "k": 4, "winner_demands": [150, 250], "owner_effect": {"hurts": False}})
+    pb = pipeline._playbook(n, "atlassian")
+    assert pb["thesis"] and pb["wedge"] and pb["test"] and pb["kill"] and len(pb["if_pass_next_30d"]) >= 3

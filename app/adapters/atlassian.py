@@ -183,6 +183,51 @@ async def full_marketplace(progress: Callable[[str], None], ttl_days: float = 7)
     return [Listing(**{**l.__dict__, "extra": dict(l.extra)}) for l in ls]
 
 
+_RANKS_MEMO: dict[str, dict[str, dict[str, int]]] = {}
+
+
+async def marketplace_ranks(progress: Callable[[str], None], limit: int = 500,
+                            ttl_days: float = 7) -> dict[str, dict[str, int]]:
+    """Fetch official Atlassian Cloud top-`limit` `trending` (live momentum) and `top-grossing` (real revenue) ranks."""
+    data_dir = os.path.join(os.path.dirname(__file__), "..", "..", "data")
+    os.makedirs(data_dir, exist_ok=True)
+    files = sorted(glob.glob(os.path.join(data_dir, "atlassian_ranks_*.json.gz")))
+    if files and time.time() - os.path.getmtime(files[-1]) < ttl_days * 86400:
+        path = files[-1]
+        if path in _RANKS_MEMO:
+            return _RANKS_MEMO[path]
+        with gzip.open(path, "rt") as f:
+            data = json.load(f)
+        _RANKS_MEMO[path] = data
+        return data
+
+    out: dict[str, dict[str, int]] = {"trending": {}, "top_grossing": {}}
+    sem = asyncio.Semaphore(6)
+    offsets = list(range(0, limit, PAGE_SIZE))
+
+    async def pull(client: httpx.AsyncClient, flt: str, off: int):
+        async with sem:
+            r = await _get(client, f"{BASE}/addons", {"hosting": "cloud", "filter": flt, "limit": PAGE_SIZE, "offset": off})
+            if r.status_code != 200:
+                return off, []
+            ads = (r.json().get("_embedded") or {}).get("addons") or []
+            return off, [a.get("key") for a in ads if a.get("key")]
+
+    async with httpx.AsyncClient(timeout=30, headers=UA) as client:
+        for flt, slot in (("trending", "trending"), ("top-grossing", "top_grossing")):
+            chunks = await asyncio.gather(*(pull(client, flt, o) for o in offsets))
+            for off, keys in sorted(chunks):
+                for idx, k in enumerate(keys):
+                    out[slot].setdefault(k, off + idx + 1)
+
+    path = os.path.join(data_dir, f"atlassian_ranks_{time.strftime('%Y%m%d')}.json.gz")
+    with gzip.open(path, "wt") as f:
+        json.dump(out, f)
+    _RANKS_MEMO[path] = out
+    progress(f"Cached Atlassian live ranks: {len(out['trending'])} trending, {len(out['top_grossing'])} top-grossing")
+    return out
+
+
 async def ingest(mode: str, value: Optional[str], max_listings: int,
                  progress: Callable[[str], None]) -> list[Listing]:
     if mode == "product" and value:

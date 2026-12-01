@@ -60,15 +60,68 @@
 
   let blindMode = false;
   let blindScores = {};
+  let activeLane = "all";
+
+  function renderCards(res, lane) {
+    activeLane = lane;
+    document.querySelectorAll(".lane-pill").forEach((p) => p.classList.toggle("on", p.dataset.lane === lane));
+    const list = lane === "all" ? res.top : res.ranked.filter((n) => n.metrics.lane === lane).slice(0, 8);
+    if (!res.top.length) {
+      $("#cards").innerHTML = `<div class="error">Every niche failed a gate. That's a finding: this scope looks saturated or shrinking. Open “Killed by gates” to see why.</div>`;
+      return;
+    }
+    if (!list.length) {
+      const names = { safe_entry: "Safe Entry", caution: "Caution", early_wave: "Early-Wave" };
+      $("#cards").innerHTML = `<div class="empty-lane">No <b>${esc(names[lane] || lane)}</b> niches in this scan. Try another lane above or narrow with Focus.</div>`;
+      return;
+    }
+    const lo = Math.max(1, Math.min(...list.map((n) => n.ev.mrr_p10)));
+    const hi = Math.max(...list.map((n) => n.ev.mrr_p90));
+    $("#cards").innerHTML = list.map((n) => card(n, res, lo, hi)).join("");
+    $("#cards").querySelectorAll("[data-start-test]").forEach((b) => b.addEventListener("click", startTest));
+    $("#cards").querySelectorAll(".blind-bar").forEach((bar) => {
+      const btn0 = bar.querySelector("[data-blind-score]");
+      const saved = btn0 && blindScores[btn0.dataset.label];
+      if (saved) {
+        bar.querySelectorAll("[data-blind-score]").forEach((x) => x.classList.toggle("on", parseInt(x.dataset.blindScore, 10) === saved));
+        const tag = bar.querySelector(".blind-saved");
+        if (tag) tag.textContent = `your blind score: ${saved}/5`;
+      }
+    });
+    $("#cards").querySelectorAll("[data-blind-score]").forEach((b) => b.addEventListener("click", () => {
+      const lbl = b.dataset.label, sc = parseInt(b.dataset.blindScore, 10);
+      blindScores[lbl] = sc;
+      const bar = b.closest(".blind-bar");
+      bar.querySelectorAll("[data-blind-score]").forEach((x) => x.classList.toggle("on", parseInt(x.dataset.blindScore, 10) === sc));
+      const tag = bar.querySelector(".blind-saved");
+      if (tag) tag.textContent = `your blind score: ${sc}/5`;
+    }));
+    $("#cards").querySelectorAll("[data-pos-run]").forEach((b) => b.addEventListener("click", async () => {
+      const box = b.closest(".pos-box"), inp = box.querySelector("input"), out = box.querySelector(".pos-out");
+      out.textContent = "Scoring…";
+      const r = await fetch("/api/positioning", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_id: current.run_id, niche_label: b.dataset.posRun, draft_text: inp.value }) });
+      const d = await r.json();
+      if (!r.ok) { out.textContent = d.detail || "Couldn't score"; return; }
+      out.innerHTML = `Similarity to top winners <b>${(d.sim_top * 100).toFixed(0)}%</b> · to typical listings <b>${(d.sim_typical * 100).toFixed(0)}%</b> · distinctiveness <b>${d.distinctiveness >= 0 ? "+" : ""}${(d.distinctiveness * 100).toFixed(0)}%</b><br>${esc(d.verdict)}`;
+    }));
+  }
 
   function render(res) {
     current = res;
     blindMode = false;
     blindScores = {};
+    activeLane = "all";
     $("#results").classList.remove("blind");
     const ln = res.lanes || {};
-    const laneLine = res.lanes
-      ? ` · <span class="tag ${ln.safe_entry ? "tag-high" : "tag-low"}">${ln.safe_entry || 0} safe entry</span> <span class="tag tag-assume">${ln.caution || 0} caution</span> <span class="tag tag-measured">${ln.early_wave || 0} early-wave</span>`
+    const laneBar = res.lanes
+      ? `<div class="lane-bar" role="group" aria-label="Filter niches by entry lane">
+          <span class="muted small">View lane:</span>
+          <button type="button" class="lane-pill on" data-lane="all">All top (${res.top.length})</button>
+          <button type="button" class="lane-pill lane-safe" data-lane="safe_entry">Safe Entry (${ln.safe_entry || 0})</button>
+          <button type="button" class="lane-pill lane-caution" data-lane="caution">Caution (${ln.caution || 0})</button>
+          <button type="button" class="lane-pill lane-early" data-lane="early_wave">Early-Wave (${ln.early_wave || 0})</button>
+        </div>`
       : "";
     const emptySafe = res.lanes && ln.safe_entry === 0 && res.n_passed > 0
       ? `<p class="muted small" style="margin-top:6px"><b>0 Safe Entry niches</b> cleared every structural check in this broad scan. Don't relax the gate — inspect Caution flags below, test an Early-Wave niche directly, or narrow with Focus.</p>` : "";
@@ -76,8 +129,9 @@
       <div>
         <h2>${esc(res.label)}</h2>
         <div class="funnel"><b>${res.n_listings.toLocaleString()}</b> listings <span class="arrow">→</span>
-          <b>${res.n_niches}</b> niches <span class="arrow">→</span> <b>${res.n_passed}</b> pass gates${laneLine}
+          <b>${res.n_niches}</b> niches <span class="arrow">→</span> <b>${res.n_passed}</b> pass gates
           <span class="arrow">→</span> ranked by <b>${esc(res.assumptions.rank_by)}</b></div>
+        ${laneBar}
         ${emptySafe}
       </div>
       <div class="funnel">${res.elapsed_s}s · ${esc(res.generated_at.replace("T", " ").replace("Z", " UTC"))} ·
@@ -89,33 +143,10 @@
       $("#blind-toggle").classList.toggle("on", blindMode);
       $("#blind-toggle").textContent = blindMode ? "Reveal ranks & EV" : "Blind review";
     });
+    $("#summary").querySelectorAll(".lane-pill").forEach((p) =>
+      p.addEventListener("click", () => renderCards(res, p.dataset.lane)));
 
-    const top = res.top;
-    if (!top.length) {
-      $("#cards").innerHTML = `<div class="error">Every niche failed a gate. That's a finding: this scope looks saturated or shrinking. Open “Killed by gates” to see why.</div>`;
-    } else {
-      const lo = Math.max(1, Math.min(...top.map((n) => n.ev.mrr_p10)));
-      const hi = Math.max(...top.map((n) => n.ev.mrr_p90));
-      $("#cards").innerHTML = top.map((n) => card(n, res, lo, hi)).join("");
-      $("#cards").querySelectorAll("[data-start-test]").forEach((b) => b.addEventListener("click", startTest));
-      $("#cards").querySelectorAll("[data-blind-score]").forEach((b) => b.addEventListener("click", () => {
-        const lbl = b.dataset.label, sc = parseInt(b.dataset.blindScore, 10);
-        blindScores[lbl] = sc;
-        const bar = b.closest(".blind-bar");
-        bar.querySelectorAll("[data-blind-score]").forEach((x) => x.classList.toggle("on", parseInt(x.dataset.blindScore, 10) === sc));
-        const tag = bar.querySelector(".blind-saved");
-        if (tag) tag.textContent = `your blind score: ${sc}/5`;
-      }));
-      $("#cards").querySelectorAll("[data-pos-run]").forEach((b) => b.addEventListener("click", async () => {
-        const box = b.closest(".pos-box"), inp = box.querySelector("input"), out = box.querySelector(".pos-out");
-        out.textContent = "Scoring…";
-        const r = await fetch("/api/positioning", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ run_id: current.run_id, niche_label: b.dataset.posRun, draft_text: inp.value }) });
-        const d = await r.json();
-        if (!r.ok) { out.textContent = d.detail || "Couldn't score"; return; }
-        out.innerHTML = `Similarity to top winners <b>${(d.sim_top * 100).toFixed(0)}%</b> · to typical listings <b>${(d.sim_typical * 100).toFixed(0)}%</b> · distinctiveness <b>${d.distinctiveness >= 0 ? "+" : ""}${(d.distinctiveness * 100).toFixed(0)}%</b><br>${esc(d.verdict)}`;
-      }));
-    }
+    renderCards(res, "all");
 
     $("#ranked-count").textContent = res.ranked.length;
     const laneTag = (l) => l === "safe_entry" ? `<span class="tag tag-high">safe entry</span>` : l === "early_wave" ? `<span class="tag tag-measured">early-wave</span>` : l === "caution" ? `<span class="tag tag-assume">caution</span>` : "";
@@ -233,6 +264,13 @@
     const p1Sub = m.page1_newcomer_share_24m != null ? ` · Page-1 24m ${pct(m.page1_newcomer_share_24m)}` : "";
     const swSub = m.switching_cost ? ` · switching: ${m.switching_cost.toLowerCase()} (est.)` : "";
     const repSub = un.vendor_response_rate != null ? ` · leader replies ${pct(un.vendor_response_rate)}` : "";
+    const rankParts = [];
+    if (m.top_grossing_count > 0) rankParts.push(`${m.top_grossing_count} top-grossing`);
+    if (m.trending_count > 0) rankParts.push(`${m.trending_count} trending`);
+    const atlRankSub = rankParts.length ? ` · ${rankParts.join(" · ")}` : "";
+    const tgTag = m.top_grossing_count > 0
+      ? `<span class="tag tag-measured" title="Official Atlassian Marketplace filter=top-grossing">${m.top_grossing_count} top-grossing</span>`
+      : (m.trending_count > 0 ? `<span class="tag tag-measured" title="Official Atlassian Marketplace filter=trending">${m.trending_count} trending</span>` : "");
     return `<article class="card">
       <div class="card-head">
         <div class="rank">${e.rank}</div>
@@ -241,11 +279,11 @@
             ${[1, 2, 3, 4, 5].map((k) => `<button type="button" class="blind-btn" data-blind-score="${k}" data-label="${esc(n.label)}">${k}</button>`).join("")}
             <span class="muted small blind-saved"></span></div>
         </div>
-        <div class="head-right">${laneBadge}${tnTag}${unstTag}${conf(m.confidence)}<span class="tag tag-measured">measured</span>
+        <div class="head-right">${laneBadge}${tgTag}${tnTag}${unstTag}${conf(m.confidence)}<span class="tag tag-measured">measured</span>
           ${engSub}<span class="stability">top-3 in <b>${pct(e.top_k_stability)}</b> of sims</span></div>
       </div>
       <div class="metrics">
-        <div class="metric"><div class="k">Demand</div><div class="v">${num(m.demand)}</div><div class="s">${esc(unit)}</div></div>
+        <div class="metric"><div class="k">Demand</div><div class="v">${num(m.demand)}</div><div class="s">${esc(unit)}${atlRankSub}</div></div>
         <div class="metric"><div class="k">Displaceable</div><div class="v">${pct(m.underserved_share)}</div><div class="s">${num(m.displaceable_demand)} ${esc(unit.split(" ").pop())}${swSub}</div></div>
         <div class="metric"><div class="k">Momentum</div><div class="v">${mom(m.momentum)}</div>${growth}</div>
         <div class="metric"><div class="k">Quality incumbents</div><div class="v">${m.quality_count}<span class="muted" style="font-size:14px"> / ${m.listings}</span></div><div class="s">top-3 hold ${pct(m.top3_share)}${p1Sub}</div></div>
