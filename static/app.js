@@ -21,6 +21,7 @@
   $("#history-btn").onclick = openHistory;
   $("#tests-btn").onclick = openTests;
   $("#accuracy-btn").onclick = openAccuracy;
+  if ($("#query-btn")) $("#query-btn").onclick = () => { $("#query-dialog").showModal(); $("#qa-query").focus(); };
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -77,8 +78,17 @@
     }
     const lo = Math.max(1, Math.min(...list.map((n) => n.ev.mrr_p10)));
     const hi = Math.max(...list.map((n) => n.ev.mrr_p90));
-    $("#cards").innerHTML = list.map((n) => card(n, res, lo, hi)).join("");
+    const topP25 = Math.max(list[0].ev.mrr_p25 || 1, 1e-6);
+    const topP50 = Math.max(list[0].ev.mrr_p50 || 1, 1e-6);
+    const tierOf = (n, idx) => {
+      if (lane === "all" && n.ev.tier) return n.ev.tier;
+      if (idx < 8 && (n.ev.mrr_p25 >= 0.65 * topP25 || n.ev.mrr_p50 >= 0.75 * topP50)) return "Tier A";
+      if (n.ev.mrr_p25 >= 0.35 * topP25) return "Tier B";
+      return "Tier C";
+    };
+    $("#cards").innerHTML = list.map((n, idx) => card(n, res, lo, hi, tierOf(n, idx))).join("");
     $("#cards").querySelectorAll("[data-start-test]").forEach((b) => b.addEventListener("click", startTest));
+    $("#cards").querySelectorAll("[data-deepdive]").forEach((b) => b.addEventListener("click", () => runDeepDive(b)));
     $("#cards").querySelectorAll(".blind-bar").forEach((bar) => {
       const btn0 = bar.querySelector("[data-blind-score]");
       const saved = btn0 && blindScores[btn0.dataset.label];
@@ -237,7 +247,7 @@
     </div><div class="range-axis"><span>${usd(lo)}</span><span>log scale · shared across cards</span><span>${usd(hi)}</span></div>`;
   }
 
-  function card(n, res, lo, hi) {
+  function card(n, res, lo, hi, tier) {
     const m = n.metrics, e = n.ev, pb = n.playbook || {}, un = n.unmet_needs || {};
     const unit = res.unit;
     const isLlm = Boolean(un.llm_needs && un.llm_needs.length);
@@ -271,9 +281,15 @@
     const tgTag = m.top_grossing_count > 0
       ? `<span class="tag tag-measured" title="Official Atlassian Marketplace filter=top-grossing">${m.top_grossing_count} top-grossing</span>`
       : (m.trending_count > 0 ? `<span class="tag tag-measured" title="Official Atlassian Marketplace filter=trending">${m.trending_count} trending</span>` : "");
+    const tierCls = tier === "Tier A" ? "tag-high" : tier === "Tier B" ? "tag-measured" : "tag-assume";
+    const tierTxt = tier === "Tier A" ? "Tier A · Tied" : (tier || "");
+    const tierTip = "Niche-selection AUC ceiling is ~0.65 — treat Tier A contenders as a tied pool; product wedge & execution decide the winner.";
     return `<article class="card">
       <div class="card-head">
-        <div class="rank">${e.rank}</div>
+        <div class="rank rank-wrap" title="${tierTip}">
+          ${tierTxt ? `<span class="tag ${tierCls}">${esc(tierTxt)}</span>` : ""}
+          <span class="rank-muted">#${e.rank}</span>
+        </div>
         <div><h2 class="card-title">${esc(n.label)}</h2><p class="thesis">${esc(pb.thesis || "")}</p>
           <div class="blind-bar"><span class="muted small">Blind gap score (Rule 20):</span>
             ${[1, 2, 3, 4, 5].map((k) => `<button type="button" class="blind-btn" data-blind-score="${k}" data-label="${esc(n.label)}">${k}</button>`).join("")}
@@ -327,10 +343,12 @@
             <span class="muted small">${n.my_tests.steps.map((s) => s.result === "pass" ? "passed" : "killed").join(", ") || "test open"}</span></div>` : ""}
           <div class="outcome">
             <button class="btn-ghost pass" data-start-test data-label="${esc(n.label)}">Start 14-day test</button>
+            <button class="btn-ghost" type="button" data-deepdive="${esc(n.label)}">Buyer-intent &amp; 3 wedges</button>
             <span class="muted small">The card locks when you start, so the result can't be argued with later.</span>
           </div>
         </div>
       </div>
+      <div class="deepdive hidden" data-dd-box="${esc(n.label)}"></div>
     </article>`;
   }
 
@@ -344,8 +362,12 @@
   if ($("#t-metric")) $("#t-metric").addEventListener("input", checkIntentWarn);
 
   async function startTest(ev) {
-    const label = ev.currentTarget.dataset.label;
-    const r = await fetch(`/api/tests/draft?run_id=${encodeURIComponent(current.run_id)}&label=${encodeURIComponent(label)}`);
+    const btnEl = ev.currentTarget;
+    const label = btnEl.dataset.label;
+    const qs = new URLSearchParams({ run_id: current.run_id, label });
+    if (btnEl.dataset.theory) qs.set("theory", btnEl.dataset.theory);
+    if (btnEl.dataset.hypothesis) qs.set("hypothesis", btnEl.dataset.hypothesis);
+    const r = await fetch(`/api/tests/draft?${qs.toString()}`);
     if (!r.ok) return fail("Couldn't draft a test: " + (await r.text()));
     const d = await r.json();
     const f = $("#test-form");
@@ -513,5 +535,124 @@
     }
     $("#accuracy-body").innerHTML = html;
     $("#accuracy-dialog").showModal();
+  }
+
+  function verdictTag(v) {
+    if (v === "OPEN WEDGE") return `<span class="tag tag-high">open wedge</span>`;
+    if (v === "BLOCKED") return `<span class="tag tag-low">free-info trap</span>`;
+    if (v === "CROWDED") return `<span class="tag tag-low">crowded</span>`;
+    return `<span class="tag tag-assume">caution</span>`;
+  }
+
+  function renderSupplyTable(rows) {
+    if (!rows || !rows.length) return `<p class="muted small">No buyer queries expanded.</p>`;
+    return `<div class="table-wrap"><table class="data"><thead><tr><th>Buyer query</th><th>Intent</th><th>Exact titles</th><th>Weak top-5</th><th>Total</th><th>Supply gate</th></tr></thead><tbody>` +
+      rows.map((q) => `<tr>
+        <td><b>${esc(q.query)}</b></td>
+        <td><span class="muted small">${esc(q.intent.replace(/_/g, " "))}</span></td>
+        <td class="num">${q.exact_title_matches}</td>
+        <td class="num">${q.weak_top5} / 5</td>
+        <td class="num">${num(q.total_results)}</td>
+        <td class="wrap">${verdictTag(q.verdict)} <span class="muted small">${esc(q.reason)}</span></td>
+      </tr>`).join("") + `</tbody></table></div>`;
+  }
+
+  function renderPainHtml(pain) {
+    if (!pain) return "";
+    const warns = pain.in_progress_warnings || [];
+    const threads = pain.threads || [];
+    const warnHtml = warns.length
+      ? `<div class="dd-warn"><b>Live platform-landlord warning (${warns.length} ticket${warns.length === 1 ? "" : "s"} already In Progress):</b>
+          <ul>${warns.map((w) => `<li><a href="${esc(w.url)}" target="_blank" rel="noopener"><b>${esc(w.key || "")}</b> ${esc(w.title)}</a>${w.votes != null ? ` (${w.votes} votes · ${esc(w.status)})` : ""}</li>`).join("")}</ul></div>`
+      : "";
+    const listHtml = threads.length
+      ? `<ul class="dd-threads">${threads.map((t) => `<li>
+          <div><a href="${esc(t.url)}" target="_blank" rel="noopener">${t.key ? `<code>${esc(t.key)}</code> ` : ""}${esc(t.title)}</a>
+            ${t.workaround_cue ? ` <span class="tag tag-measured">workaround/switch cue</span>` : ""}
+            <div class="muted small">${esc(t.source)}${t.status ? ` · ${esc(t.status)}` : ""}${t.updated ? ` · ${esc(t.updated)}` : ""}</div></div>
+          <div class="num">${t.votes != null ? `<b>${t.votes}</b> <span class="muted small">${t.source === "GitHub Issues" ? "comments" : "votes"}</span>` : ""}</div>
+        </li>`).join("")}</ul>`
+      : `<p class="muted small">No open live buyer-pain threads matched these keywords right now.</p>`;
+    return `${warnHtml}<div><h3>Clickable live buyer-pain outreach threads (${pain.total_open || threads.length} open)</h3>${listHtml}</div>`;
+  }
+
+  async function runDeepDive(btnEl) {
+    const label = btnEl.dataset.deepdive;
+    const cardEl = btnEl.closest(".card");
+    const box = cardEl.querySelector(".deepdive");
+    if (!box.classList.contains("hidden") && box.dataset.loaded === "1") {
+      box.classList.add("hidden");
+      return;
+    }
+    box.classList.remove("hidden");
+    box.innerHTML = `<p class="muted small">Querying live buyer-intent autocomplete, marketplace search supply gate &amp; live buyer-pain threads…</p>`;
+    btnEl.disabled = true;
+    try {
+      const r = await fetch("/api/deepdive", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_id: current.run_id, niche_label: label }),
+      });
+      const d = await r.json();
+      if (!r.ok) { box.innerHTML = `<p class="error-inline">${esc(d.detail || "Deep dive failed")}</p>`; return; }
+      const wedgesHtml = (d.wedges || []).map((w) => `<div class="dd-wedge">
+        <div><span class="tag tag-measured">Wedge ${w.slot} · ${esc(w.angle)}</span></div>
+        <h4>${esc(w.title)}</h4>
+        <p><b>Evidence:</b> ${esc(w.evidence)}</p>
+        <p><b>1–2 day MVP:</b> ${esc(w.mvp_scope)}</p>
+        <p class="muted"><b>Target query:</b> <code>${esc(w.target_query)}</code></p>
+        <div class="dd-foot"><button type="button" class="btn-ghost pass" data-start-test data-label="${esc(label)}" data-theory="${esc(w.theory)}" data-hypothesis="${esc(w.hypothesis)}">Lock 14-day test for Wedge ${w.slot}</button></div>
+      </div>`).join("");
+      box.innerHTML = `
+        <div class="dd-head">
+          <h3 style="margin:0">Stage-2 Buyer-Intent Deep Dive <span class="tag tag-measured">live · isolated from T3/EV</span></h3>
+          <span class="muted small">${esc(d.anti_leakage_note || "")}</span>
+        </div>
+        <div><h3>Live buyer queries &amp; marketplace supply gate</h3>${renderSupplyTable(d.queries)}</div>
+        ${renderPainHtml(d.pain)}
+        <div><h3>3 concrete product wedges (1–2 day AI build)</h3><div class="dd-wedges">${wedgesHtml}</div></div>`;
+      box.dataset.loaded = "1";
+      box.querySelectorAll("[data-start-test]").forEach((b) => b.addEventListener("click", startTest));
+    } catch (err) {
+      box.innerHTML = `<p class="error-inline">${esc(String(err))}</p>`;
+    } finally {
+      btnEl.disabled = false;
+    }
+  }
+
+  if ($("#qa-form")) {
+    $("#qa-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const platform = $("#qa-platform").value;
+      const query = $("#qa-query").value.trim();
+      const out = $("#qa-body");
+      out.innerHTML = `<p class="muted small">Auditing live supply, Free-Info Traps &amp; open buyer-pain threads…</p>`;
+      $("#qa-submit").disabled = true;
+      try {
+        const r = await fetch("/api/query-audit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ platform, query }),
+        });
+        const d = await r.json();
+        if (!r.ok) { out.innerHTML = `<p class="error-inline">${esc(d.detail || "Audit failed")}</p>`; return; }
+        const p = d.primary;
+        const top3 = (p.top_results || []).length
+          ? `<ul class="gaps" style="margin-top:8px">${p.top_results.map((it) => `<li><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a> · ${stars(it.rating)}${it.demand != null ? ` · ${num(it.demand)} installs/users` : ""}${it.weak ? ` <span class="st st-weak">weak/stale</span>` : ""}</li>`).join("")}</ul>`
+          : "";
+        out.innerHTML = `
+          <div class="qa-primary">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>${esc(p.query)}</b> ${verdictTag(p.verdict)} <span class="muted small">${esc(p.intent.replace(/_/g, " "))}</span></div>
+            <p class="small" style="margin:6px 0 0">${esc(p.reason)} · exact titles <b>${p.exact_title_matches}</b> · weak top-5 <b>${p.weak_top5}/5</b> · total results <b>${num(p.total_results)}</b></p>
+            ${top3}
+          </div>
+          ${(d.related || []).length ? `<h3>Related commercial / switching queries</h3>${renderSupplyTable(d.related)}` : ""}
+          <div style="margin-top:14px">${renderPainHtml(d.pain)}</div>`;
+      } catch (err) {
+        out.innerHTML = `<p class="error-inline">${esc(String(err))}</p>`;
+      } finally {
+        $("#qa-submit").disabled = false;
+      }
+    });
   }
 })();

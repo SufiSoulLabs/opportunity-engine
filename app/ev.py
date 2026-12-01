@@ -174,10 +174,24 @@ def simulate(niches: list[Niche], platform: str, plat: dict, seed: int = 7) -> N
             "revenue_per_unit_month_p50": rev_p50s[i],
         }
     rank_key = f"mrr_p{config.RANK_BY_PERCENTILE}"
-    for r, n in enumerate(sorted(survivors, key=lambda n: -n.ev[rank_key]), start=1):
+    ordered = sorted(survivors, key=lambda n: -n.ev[rank_key])
+    for r, n in enumerate(ordered, start=1):
         n.ev["rank"] = r
     for r, n in enumerate(sorted(survivors, key=lambda n: -n.ev["reservation_mrr"]), start=1):
         n.ev["test_next_rank"] = r
+    # v5.4: Respect the ~0.65 AUC niche ceiling by grouping overlapping top EV intervals
+    # into a Tied Tier A instead of exaggerating small rank differences (#1 vs #3).
+    if ordered:
+        top_p25 = max(ordered[0].ev["mrr_p25"], 1e-6)
+        top_p50 = max(ordered[0].ev["mrr_p50"], 1e-6)
+        for n in ordered:
+            e = n.ev
+            if e["rank"] <= 8 and (e["mrr_p25"] >= 0.65 * top_p25 or e["mrr_p50"] >= 0.75 * top_p50):
+                e["tier"] = "Tier A"
+            elif e["mrr_p25"] >= 0.35 * top_p25:
+                e["tier"] = "Tier B"
+            else:
+                e["tier"] = "Tier C"
 
 
 def size_bias(niches: list[Niche]) -> dict:

@@ -126,6 +126,17 @@ class PositioningReq(BaseModel):
     draft_text: str
 
 
+class DeepDiveReq(BaseModel):
+    run_id: str
+    niche_label: str
+    refresh: bool = False
+
+
+class QueryAuditReq(BaseModel):
+    platform: str
+    query: str
+
+
 class TractionReq(BaseModel):
     reached: bool
 
@@ -150,16 +161,37 @@ async def positioning(req: PositioningReq):
         raise HTTPException(400, str(e))
 
 
+@app.post("/api/deepdive")
+async def deepdive(req: DeepDiveReq):
+    from . import buyer_intent
+    run, n = _niche_from_run(req.run_id, req.niche_label)
+    return await buyer_intent.deep_dive(n, run["platform"], refresh=req.refresh)
+
+
+@app.post("/api/query-audit")
+async def query_audit(req: QueryAuditReq):
+    from . import buyer_intent
+    try:
+        return await buyer_intent.audit_query_standalone(req.query, req.platform)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.get("/api/tests")
 async def tests(platform: Optional[str] = None):
     return calibration.summary(platform)
 
 
 @app.get("/api/tests/draft")
-async def test_draft(run_id: str, label: str):
+async def test_draft(run_id: str, label: str, theory: Optional[str] = None, hypothesis: Optional[str] = None):
     run, n = _niche_from_run(run_id, label)
-    return {**calibration.default_card(run["platform"], n), "p_engine": n["ev"]["odds_p50"],
-            "platform": run["platform"], "niche_label": label}
+    draft = {**calibration.default_card(run["platform"], n), "p_engine": n["ev"]["odds_p50"],
+             "platform": run["platform"], "niche_label": label}
+    if theory and theory.strip():
+        draft["theory"] = theory.strip()
+    if hypothesis and hypothesis.strip():
+        draft["hypothesis"] = hypothesis.strip()
+    return draft
 
 
 @app.post("/api/tests")

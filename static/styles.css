@@ -244,8 +244,29 @@ table.data tr:hover td { background: var(--paper); }
 .lane-pill.lane-caution.on { background: var(--amber); border-color: var(--amber); color: #fff; }
 .lane-pill.lane-early.on { background: var(--blue); border-color: var(--blue); color: #fff; }
 .empty-lane { background: var(--card); border: 1px dashed var(--rule-2); border-radius: var(--radius); padding: 20px 22px; color: var(--ink-2); font-size: 14px; }
+.rank-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 62px; }
+.rank-muted { font: 400 22px/1 var(--mono); color: var(--ink-3); opacity: .7; }
+.deepdive { border-top: 1px solid var(--rule); background: var(--paper); padding: 20px 24px 24px; display: grid; gap: 18px; }
+.dd-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.dd-warn { background: var(--rust-bg); color: var(--rust); border: 1px solid hsl(14 55% 84%); border-radius: 10px; padding: 11px 14px; font-size: 13px; }
+.dd-warn ul { margin: 6px 0 0; padding-left: 18px; }
+.dd-wedges { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.dd-wedge { background: var(--card); border: 1px solid var(--rule); border-radius: 11px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.dd-wedge h4 { margin: 0; font: 600 14px/1.35 var(--sans); color: var(--ink); }
+.dd-wedge p { margin: 0; font-size: 12.5px; color: var(--ink-2); line-height: 1.45; }
+.dd-wedge .dd-foot { margin-top: auto; padding-top: 6px; }
+.dd-threads { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.dd-threads li { background: var(--card); border: 1px solid var(--rule); border-radius: 9px; padding: 9px 12px; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 13px; }
+.dd-threads a { text-decoration: none; font-weight: 500; }
+.dd-threads a:hover { text-decoration: underline; }
+.qa-form { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.qa-form select, .qa-form input { font: 14px var(--sans); padding: 9px 12px; border: 1px solid var(--rule); border-radius: 9px; background: var(--paper); color: var(--ink); }
+.qa-form input { flex: 1 1 260px; }
+.qa-primary { background: var(--paper); border: 1px solid var(--rule); border-radius: 11px; padding: 14px 16px; margin-bottom: 14px; }
+.dialog table.data td.wrap { min-width: 180px; }
 
 @media (max-width: 860px) {
+  .dd-wedges { grid-template-columns: 1fr; }
   .metrics { grid-template-columns: repeat(2, 1fr); }
   .metric { border-bottom: 1px solid var(--rule); }
   .card-body { grid-template-columns: 1fr; }

@@ -749,3 +749,124 @@ def test_playbook_generated_for_ranked_safe_entry_niches():
     ev.simulate([n], "atlassian", {"p_ref": 0.1, "k": 4, "winner_demands": [150, 250], "owner_effect": {"hurts": False}})
     pb = pipeline._playbook(n, "atlassian")
     assert pb["thesis"] and pb["wedge"] and pb["test"] and pb["kill"] and len(pb["if_pass_next_30d"]) >= 3
+
+
+# ---------------------------------------------------------------------------
+# v5.4: Live buyer-intent, Supply Gate, JAC/WP pain threads, 3 wedges, Tied Tiers
+# ---------------------------------------------------------------------------
+def test_free_info_trap_and_supply_gate_verdicts():
+    from app import buyer_intent as bi
+    trap, terms = bi.is_free_info_trap("free jira time tracking tutorial")
+    assert trap and "free" in terms and "tutorial" in terms
+    blocked = bi.score_supply_gate("free jira time tracking tutorial", 10, [])
+    assert blocked["verdict"] == "BLOCKED"
+
+    # Low exact-match titles + weak/stale top-5 -> OPEN WEDGE
+    weak_items = [
+        {"title": "Sprint Capacity Grid", "url": "u1", "rating": 3.1, "weak": True},
+        {"title": "Generic Enterprise PPM", "url": "u2", "rating": 3.4, "weak": True},
+        {"title": "Old Worklog Tool", "url": "u3", "rating": 3.5, "weak": True},
+    ]
+    opened = bi.score_supply_gate("jira sprint capacity planner", 18, weak_items)
+    assert opened["verdict"] == "OPEN WEDGE" and opened["exact_title_matches"] <= 1 and opened["weak_top5"] == 3
+
+    # Saturated exact-match titles + 0 weak top-5 -> CROWDED
+    strong_items = [{"title": f"Jira Gantt Chart Planner {i}", "url": f"u{i}", "rating": 4.8, "weak": False} for i in range(8)]
+    crowded = bi.score_supply_gate("jira gantt chart planner", 120, strong_items)
+    assert crowded["verdict"] == "CROWDED" and crowded["exact_title_matches"] >= 6
+
+
+def test_atlassian_jac_in_progress_landlord_warning_and_votes():
+    from app import buyer_intent as bi
+    payload = {
+        "total": 27,
+        "issues": [
+            {"key": "JRACLOUD-91572", "fields": {"summary": "Drill down to subtask in Timeline",
+             "status": {"name": "In Progress"}, "votes": {"votes": 1847}, "updated": "2026-11-28T10:00:00Z"}},
+            {"key": "JRACLOUD-90363", "fields": {"summary": "Plan team capacity without spreadsheet workaround",
+             "status": {"name": "Gathering Interest"}, "votes": {"votes": 227}, "updated": "2026-11-20T10:00:00Z"}},
+        ],
+    }
+    parsed = bi.parse_atlassian_jac_payload(payload)
+    assert parsed["total_open"] == 27
+    assert len(parsed["in_progress_warnings"]) == 1 and parsed["in_progress_warnings"][0]["key"] == "JRACLOUD-91572"
+    assert len(parsed["threads"]) == 1 and parsed["threads"][0]["votes"] == 227
+    assert parsed["threads"][0]["workaround_cue"] is True
+
+
+def test_wp_support_rss_parser_and_workaround_tag():
+    from app import buyer_intent as bi
+    rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item><title>Looking for alternative — CSV export broken</title>
+        <link>https://wordpress.org/support/topic/1/</link>
+        <description>Had to use a spreadsheet workaround manually.</description>
+        <pubDate>Mon, 30 Nov 2026 10:00:00 +0000</pubDate></item>
+      <item><title>Color button alignment</title>
+        <link>https://wordpress.org/support/topic/2/</link>
+        <description>Small padding question.</description>
+        <pubDate>Sun, 29 Nov 2026 10:00:00 +0000</pubDate></item>
+    </channel></rss>"""
+    rows = bi.parse_wp_support_rss(rss, "Booking Pro")
+    assert len(rows) == 2
+    assert rows[0]["workaround_cue"] is True and rows[1]["workaround_cue"] is False
+    assert rows[0]["url"] == "https://wordpress.org/support/topic/1/"
+
+
+def test_three_wedges_compressor_produces_three_distinct_wedges():
+    from app import buyer_intent as bi
+    niche = {
+        "label": "time tracking · resource · capacity",
+        "metrics": {"leader": {"title": "Tempo Capacity Planner"}, "connect_share": 0.45,
+                    "underserved_share": 0.77, "abandoned_share": 0.05, "listings": 14},
+        "unmet_needs": {"workarounds": {"count": 1, "quotes": ["We surrendered and use Google Spreadsheets instead."]},
+                        "negative_reviews": 9, "themes": [{"theme": "Breaks / bugs", "share": 0.5}]},
+        "competitors": [{"title": "Tempo Capacity Planner"}],
+    }
+    qs = [{"query": "tempo alternative", "intent": "switching", "verdict": "OPEN WEDGE"}]
+    pain = {"threads": [{"source": "Atlassian JAC", "title": "Plan sprint capacity per team", "votes": 227}]}
+    wedges = bi.build_three_wedges(niche, qs, pain, "atlassian")
+    assert len(wedges) == 3
+    assert len({w["angle"] for w in wedges}) == 3
+    assert all(w["theory"] and w["hypothesis"] and w["mvp_scope"] for w in wedges)
+    assert "Forge" in wedges[2]["angle"]
+
+
+def test_tied_tier_banding_preserves_frozen_ranks():
+    # Two close top niches -> both Tier A; one tiny niche -> Tier C; rank order untouched
+    n1 = Niche(0, "big1", ["big1"], [wp(f"a{i}", 50_000, 3.2, 20, 30) for i in range(5)])
+    n2 = Niche(1, "big2", ["big2"], [wp(f"b{i}", 48_000, 3.3, 20, 30) for i in range(5)])
+    n3 = Niche(2, "small", ["small"], [wp(f"c{i}", 5_000, 3.7, 20, 30) for i in range(5)])
+    for n in (n1, n2, n3):
+        metrics.measure(n, "wordpress")
+        metrics.apply_gates(n, "wordpress")
+        _cohort(n, 20, 4 if n is not n3 else 0, winners=[20_000, 30_000] if n is not n3 else [])
+    ev.simulate([n1, n2, n3], "wordpress", {"p_ref": 0.05, "k": 4, "winner_demands": [2000, 3000], "owner_effect": {"hurts": False}})
+    assert {n1.ev["rank"], n2.ev["rank"]} == {1, 2}
+    assert n1.ev["tier"] == "Tier A" and n2.ev["tier"] == "Tier A"
+    assert n3.ev["rank"] == 3 and n3.ev["tier"] in ("Tier B", "Tier C")
+
+
+def test_deepdive_and_query_audit_api_endpoints(tmp_db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import buyer_intent as bi, main
+    _run_with(tmp_db)
+
+    async def fake_dd(niche, platform, refresh=False):
+        return {"niche_label": niche["label"], "platform": platform, "queries": [], "pain": {"threads": [], "in_progress_warnings": []}, "wedges": [{"slot": 1, "angle": "Test", "title": "W1", "target_query": "forms", "evidence": "e", "mvp_scope": "m", "theory": "t", "hypothesis": "h"}]}
+
+    async def fake_qa(query, platform):
+        return {"platform": platform, "primary": bi.score_supply_gate(query, 0, []), "related": [], "pain": {"threads": [], "in_progress_warnings": []}}
+
+    monkeypatch.setattr(bi, "deep_dive", fake_dd)
+    monkeypatch.setattr(bi, "audit_query_standalone", fake_qa)
+    client = TestClient(main.app)
+
+    r1 = client.post("/api/deepdive", json={"run_id": "r1", "niche_label": "forms · contact"})
+    assert r1.status_code == 200 and len(r1.json()["wedges"]) == 1
+
+    r2 = client.post("/api/query-audit", json={"platform": "atlassian", "query": "free jira tutorial"})
+    assert r2.status_code == 200 and r2.json()["primary"]["verdict"] == "BLOCKED"
+
+    r3 = client.get("/api/tests/draft", params={"run_id": "r1", "label": "forms · contact", "theory": "Custom theory", "hypothesis": "Custom hyp"})
+    assert r3.status_code == 200 and r3.json()["theory"] == "Custom theory" and r3.json()["hypothesis"] == "Custom hyp"

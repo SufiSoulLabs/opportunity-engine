@@ -15,6 +15,7 @@
     <div class="wrap topbar-inner">
       <a class="brand" href="/" id="brand-link"><span class="brand-mark" aria-hidden="true">◐</span> Opportunity Engine</a>
       <nav class="topnav">
+        <button class="link-btn" id="query-btn" type="button">Query audit</button>
         <button class="link-btn" id="accuracy-btn" type="button">Accuracy</button>
         <button class="link-btn" id="tests-btn" type="button">My tests</button>
         <button class="link-btn" id="history-btn" type="button">Past runs</button>
@@ -145,6 +146,22 @@
     <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
     <h2>Does this process actually work?</h2>
     <div id="accuracy-body"></div>
+  </dialog>
+
+  <dialog id="query-dialog" class="dialog dialog-wide">
+    <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
+    <h2>Audit a buyer query (Live Supply Gate)</h2>
+    <p class="muted small" style="margin:0 0 12px">Start from a commercial, problem, or switching query. Checks Free-Info Traps, exact-match title supply, weak/stale top-5 rivals, and live buyer-pain threads (strictly isolated from historical backtests).</p>
+    <form id="qa-form" class="qa-form" autocomplete="off">
+      <select id="qa-platform" name="platform" aria-label="Marketplace">
+        <option value="atlassian">Atlassian Cloud</option>
+        <option value="wordpress">WordPress.org</option>
+        <option value="apify">Apify Store</option>
+      </select>
+      <input id="qa-query" name="query" type="text" placeholder="e.g. jira sprint capacity planner  ·  tempo alternative" required />
+      <button class="btn-primary" id="qa-submit" type="submit">Audit query</button>
+    </form>
+    <div id="qa-body"></div>
   </dialog>
 
   <script src="/static/app.js"></script>
