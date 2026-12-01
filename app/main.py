@@ -412,6 +412,7 @@ async def get_arbitrage(
     refresh: bool = False,
     include_contested: bool = False,
     show_mirages: bool = False,
+    show_free_bundles: bool = False,
     min_hs_installs: int = 150,
 ):
     from .adapters import zoho_pipedrive
@@ -422,13 +423,21 @@ async def get_arbitrage(
         zoho_pipedrive.fetch_pipedrive(refresh=refresh),
         zoho_pipedrive.fetch_pipedrive_kb_articles(refresh=refresh),
     )
+    min_i = max(1, int(min_hs_installs))
+    native_slugs = [
+        a["slug"] for a in hs
+        if a.get("slug") and arbitrage.is_native_micro_tool(a, min_installs=min_i)[0]
+    ]
+    hs_pricing = await zoho_pipedrive.fetch_hubspot_pricing(native_slugs, refresh=refresh)
     return arbitrage.find_crm_arbitrage(
         hs, zo, pd,
         target_store=target,
-        min_hs_installs=max(1, int(min_hs_installs)),
+        min_hs_installs=min_i,
         include_contested=include_contested,
         pd_kb_articles=pd_kb,
         show_mirages=show_mirages,
+        hs_pricing=hs_pricing,
+        show_free_bundles=show_free_bundles,
     )
 
 

@@ -1075,6 +1075,7 @@
   let arbTarget = "both";
   let arbShowContested = false;
   let arbShowMirages = false;
+  let arbShowFreeBundles = false;
   let arbTab = "gaps";
 
   async function openArbitrage(
@@ -1083,18 +1084,20 @@
     includeContested = arbShowContested,
     showMirages = arbShowMirages,
     tab = arbTab,
+    showFreeBundles = arbShowFreeBundles,
   ) {
     arbTarget = target;
     arbShowContested = includeContested;
     arbShowMirages = showMirages;
     arbTab = tab;
+    arbShowFreeBundles = showFreeBundles;
     const dlg = $("#arbitrage-dialog");
     const box = $("#arb-body");
     if (!dlg || !box) return;
     if (!dlg.open) dlg.showModal();
-    box.innerHTML = `<p class="muted small">${refresh ? "Re-crawling live HubSpot, Zoho CRM (1,255), Pipedrive (546) &amp; Pipedrive KB (567)…" : "Loading Zero-Mirage CRM Arbitrage &amp; Wounded Incumbents…"}</p>`;
+    box.innerHTML = `<p class="muted small">${refresh ? "Re-crawling live HubSpot, Zoho CRM (1,255), Pipedrive (546), HubSpot pricingPlans &amp; Pipedrive KB (567)…" : "Loading Red-Team Hardened Zero-Mirage Arbitrage &amp; Wounded Incumbents…"}</p>`;
     try {
-      const qs = `target=${encodeURIComponent(target)}&refresh=${refresh ? "true" : "false"}&include_contested=${includeContested ? "true" : "false"}&show_mirages=${showMirages ? "true" : "false"}`;
+      const qs = `target=${encodeURIComponent(target)}&refresh=${refresh ? "true" : "false"}&include_contested=${includeContested ? "true" : "false"}&show_mirages=${showMirages ? "true" : "false"}&show_free_bundles=${showFreeBundles ? "true" : "false"}`;
       const r = await fetch("/api/arbitrage?" + qs);
       const d = await r.json();
       if (!r.ok) { box.innerHTML = `<p class="error-inline">${esc(d.detail || "Could not load arbitrage radar")}</p>`; return; }
@@ -1115,10 +1118,18 @@
         const isRec = ch.profile === "DAILY_RECURRING";
         return `<span class="tag ${isRec ? "tag-high" : "tag-assume"}" title="${esc(ch.pivot_tip || "")}">${esc(ch.label)}</span>`;
       };
+      const priceTag = (pr) => {
+        if (!pr || !pr.checked) return "";
+        const cls = pr.is_free_only ? "tag-low" : pr.tier === "HIGH_ARPU_PAID" ? "tag-high" : "tag-measured";
+        return `<span class="tag ${cls}" title="Verified live from HubSpot pricingPlans API">${esc(pr.label)}</span>`;
+      };
       const storeBox = (name, ev, extraBadge = "") => {
         const hasRivals = (ev.rivals || []).length > 0;
         const nc = ev.native_check || null;
+        const sdk = ev.sdk_check || null;
         const isMir = nc && nc.risk === "NATIVE_MIRAGE";
+        const isSdkGap = sdk && sdk.feasible === false;
+        const sdkBadge = sdk ? `<span class="tag ${isSdkGap ? "tag-low" : "tag-measured"}" title="${esc(sdk.reason || "")}">${esc(sdk.label)}</span>` : "";
         const kbLinks = nc && (nc.kb_articles || []).length
           ? `<div class="muted small" style="margin-top:2px">Official doc: ${nc.kb_articles.map((a) => `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title)} ↗</a>`).join(" · ")}</div>`
           : "";
@@ -1126,9 +1137,11 @@
           ? `<ul class="arb-list">${ev.rivals.slice(0, 3).map((rv) => `<li><a href="${esc(rv.url)}" target="_blank" rel="noopener">${esc(rv.title)}</a> · ${stars(rv.rating)} (${rv.num_ratings} rev)${rv.pricing ? ` · ${esc(rv.pricing)}` : ""}</li>`).join("")}</ul>`
           : isMir
             ? `<p class="small" style="margin:2px 0 0;color:var(--rust)"><b>Native-Feature Mirage:</b> ${esc(nc.reason)}</p>`
-            : `<p class="small arb-empty"><b>0 matching apps found</b> across the full catalog — completely empty shelf!</p>`;
-        return `<div class="arb-store ${isMir ? "is-mirage" : ev.status === "wide_open" ? "is-open" : ""}">
-          <div class="arb-store-head"><b>${esc(name)}</b> ${extraBadge} ${stTag(ev.status, ev.status_label)} ${mirTag(nc)}</div>
+            : isSdkGap
+              ? `<p class="small" style="margin:2px 0 0;color:var(--rust)"><b>SDK Gap:</b> ${esc(sdk.reason)}</p>`
+              : `<p class="small arb-empty"><b>0 matching apps found</b> across the full catalog — completely empty shelf!</p>`;
+        return `<div class="arb-store ${(isMir || isSdkGap) ? "is-mirage" : ev.status === "wide_open" ? "is-open" : ""}">
+          <div class="arb-store-head"><b>${esc(name)}</b> ${extraBadge} ${stTag(ev.status, ev.status_label)} ${mirTag(nc)} ${sdkBadge}</div>
           ${hasRivals ? `<p class="muted small" style="margin:2px 0 4px">${esc(ev.summary)}</p>` : ""}
           ${nc && nc.risk === "PARTIAL_NATIVE" ? `<p class="muted small" style="margin:0 0 2px">${esc(nc.reason)}</p>` : ""}
           ${rivalsHtml}
@@ -1155,14 +1168,18 @@
         const bestLabel = g.best_store === "zoho" ? "Best target: Zoho CRM · India payouts" : "Best target: Pipedrive";
         const hsProof = (g.hubspot_apps || []).map((a) => `<li><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a> · <b>${num(a.installs)} companies</b> · ${stars(a.rating)} (${a.num_ratings} rev)</li>`).join("");
         const ch = g.churn || {};
+        const pr = g.hubspot_pricing || {};
+        const bd = g.bundle_risk || {};
         return `<article class="arb-card">
           <div class="arb-head">
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
               <span class="arb-rank">#${idx + 1}</span>
               <h4>${esc(g.workflow_title)}</h4>
+              ${priceTag(pr)}
               ${stTag(g.best_status, g.best_status_label)}
               ${churnTag(ch)}
               <span class="tag tag-measured">${esc(g.buildability)}</span>
+              ${bd.is_bundle_piece ? `<span class="tag tag-low" title="${esc(bd.reason || "")}">${esc(bd.label)}</span>` : ""}
               ${g.agency_multiplier ? `<span class="tag tag-high" title="${esc(g.agency_note || "")}">Agency 10×</span>` : ""}
               ${g.three_crm_portable ? `<span class="tag tag-measured" title="${esc(g.portability_note || "")}">3-CRM portable</span>` : ""}
               <span class="tag tag-assume">${esc(bestLabel)}</span>
@@ -1171,6 +1188,7 @@
           </div>
           <p class="small" style="margin:0;color:var(--ink-2)">${esc(g.workflow_desc)}</p>
           ${ch.profile === "ONE_TIME_CHURN_TRAP" ? `<p class="warn-inline"><b>Churn warning:</b> ${esc(ch.pivot_tip)}</p>` : ""}
+          ${bd.is_bundle_piece ? `<p class="warn-inline"><b>Bundle warning:</b> ${esc(bd.reason)}</p>` : ""}
           <div class="arb-grid">
             <div class="arb-store">
               <div class="arb-store-head"><b>Proven HubSpot Demand</b> <span class="muted small">${g.hubspot_app_count} native app${g.hubspot_app_count === 1 ? "" : "s"}</span></div>
@@ -1205,10 +1223,9 @@
               <span class="arb-rank">#${idx + 1}</span>
               <h4><a href="${esc(w.url)}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">${esc(w.title)} ↗</a></h4>
               <span class="tag tag-low">${w.rating.toFixed(2)}★ (${w.num_ratings} rev)</span>
-              <span class="tag tag-high">Zero Mirage Risk</span>
+              <span class="tag ${w.is_paid_incumbent ? "tag-high" : "tag-assume"}">${esc(w.wtp_label || w.pricing || "")}</span>
               ${churnTag(ch)}
               <span class="tag tag-measured">${esc(w.store_name)}${w.store === "zoho" ? " · India billing" : ""}</span>
-              ${w.pricing ? `<span class="tag tag-assume">${esc(w.pricing)}</span>` : ""}
               ${w.is_platform_sample ? `<span class="tag tag-assume">Legacy Zoho sample</span>` : ""}
               ${w.agency_multiplier ? `<span class="tag tag-high">Agency 10×</span>` : ""}
               ${w.three_crm_portable ? `<span class="tag tag-measured">3-CRM portable</span>` : ""}
@@ -1227,7 +1244,7 @@
 
       box.innerHTML = `
         <div class="arb-tabs">
-          <button type="button" class="arb-tab ${tab === "gaps" ? "on" : ""}" data-arb-tab="gaps">1. Zero-Mirage Cross-CRM Gaps (${(d.gaps || []).length})</button>
+          <button type="button" class="arb-tab ${tab === "gaps" ? "on" : ""}" data-arb-tab="gaps">1. Verified Paid Cross-CRM Gaps (${(d.gaps || []).length})</button>
           <button type="button" class="arb-tab ${tab === "wounded" ? "on" : ""}" data-arb-tab="wounded">2. Local Wounded Incumbents — Zoho &amp; Pipedrive (${(d.wounded_incumbents || []).length})</button>
         </div>
         <div class="arb-bar">
@@ -1237,23 +1254,26 @@
             <button type="button" class="lane-pill lane-early ${target === "pipedrive" ? "on" : ""}" data-arb-t="pipedrive">Pipedrive · ${sm.pipedrive_wide_open || 0} empty / ${sm.pipedrive_weak || 0} weak</button>
           </div>
           <div class="arb-actions">
-            ${tab === "gaps" ? `<label class="small muted" style="display:flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="arb-mirages" ${showMirages ? "checked" : ""}> Show native mirages (${sm.mirages_detected || 0} caught)</label>
+            ${tab === "gaps" ? `<label class="small muted" style="display:flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="arb-fb" ${showFreeBundles ? "checked" : ""}> Show free/bundles (${sm.free_bundles_hidden || 0} hidden)</label>
+            <label class="small muted" style="display:flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="arb-mirages" ${showMirages ? "checked" : ""}> Show native mirages (${sm.mirages_detected || 0} caught)</label>
             <label class="small muted" style="display:flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="arb-contested" ${includeContested ? "checked" : ""}> Show contested</label>` : ""}
             <button type="button" class="btn-ghost" id="arb-refresh">Refresh live catalogs</button>
           </div>
         </div>
         ${tab === "wounded" ? velStrip : ""}
-        <p class="muted small" style="margin:0 0 12px">Scanned <b>${(cat.hubspot_total || 0).toLocaleString()}</b> HubSpot apps · <b>${(cat.zoho_total || 0).toLocaleString()}</b> Zoho CRM extensions · <b>${(cat.pipedrive_total || 0).toLocaleString()}</b> Pipedrive apps · <b>${(cat.pipedrive_kb_articles || 0).toLocaleString()}</b> official Pipedrive KB docs (${sm.mirages_detected || 0} native-feature mirages detected). ${esc(d.honesty_note || "")}</p>
-        <div class="arb-cards">${tab === "gaps" ? (gapsHtml || `<p class="muted">No uncontested non-mirage gaps found for this filter.</p>`) : (woundedHtml || `<p class="muted">No wounded native utilities found for this filter.</p>`)}</div>`;
+        <p class="muted small" style="margin:0 0 12px">Scanned <b>${(cat.hubspot_total || 0).toLocaleString()}</b> HubSpot apps (${cat.hubspot_priced_checked || 0} live pricingPlans checked) · <b>${(cat.zoho_total || 0).toLocaleString()}</b> Zoho CRM · <b>${(cat.pipedrive_total || 0).toLocaleString()}</b> Pipedrive · <b>${(cat.pipedrive_kb_articles || 0).toLocaleString()}</b> Pipedrive KB docs. ${esc(d.honesty_note || "")}</p>
+        <div class="arb-cards">${tab === "gaps" ? (gapsHtml || `<p class="muted">No uncontested paid non-mirage gaps found for this filter.</p>`) : (woundedHtml || `<p class="muted">No wounded native utilities found for this filter.</p>`)}</div>`;
 
-      box.querySelectorAll("[data-arb-tab]").forEach((b) => b.addEventListener("click", () => openArbitrage(arbTarget, false, arbShowContested, arbShowMirages, b.dataset.arbTab)));
-      box.querySelectorAll("[data-arb-t]").forEach((b) => b.addEventListener("click", () => openArbitrage(b.dataset.arbT, false, arbShowContested, arbShowMirages, arbTab)));
+      box.querySelectorAll("[data-arb-tab]").forEach((b) => b.addEventListener("click", () => openArbitrage(arbTarget, false, arbShowContested, arbShowMirages, b.dataset.arbTab, arbShowFreeBundles)));
+      box.querySelectorAll("[data-arb-t]").forEach((b) => b.addEventListener("click", () => openArbitrage(b.dataset.arbT, false, arbShowContested, arbShowMirages, arbTab, arbShowFreeBundles)));
       const chkC = $("#arb-contested");
-      if (chkC) chkC.addEventListener("change", () => openArbitrage(arbTarget, false, chkC.checked, arbShowMirages, arbTab));
+      if (chkC) chkC.addEventListener("change", () => openArbitrage(arbTarget, false, chkC.checked, arbShowMirages, arbTab, arbShowFreeBundles));
       const chkM = $("#arb-mirages");
-      if (chkM) chkM.addEventListener("change", () => openArbitrage(arbTarget, false, arbShowContested, chkM.checked, arbTab));
+      if (chkM) chkM.addEventListener("change", () => openArbitrage(arbTarget, false, arbShowContested, chkM.checked, arbTab, arbShowFreeBundles));
+      const chkFB = $("#arb-fb");
+      if (chkFB) chkFB.addEventListener("change", () => openArbitrage(arbTarget, false, arbShowContested, arbShowMirages, arbTab, chkFB.checked));
       const ref = $("#arb-refresh");
-      if (ref) ref.addEventListener("click", () => openArbitrage(arbTarget, true, arbShowContested, arbShowMirages, arbTab));
+      if (ref) ref.addEventListener("click", () => openArbitrage(arbTarget, true, arbShowContested, arbShowMirages, arbTab, arbShowFreeBundles));
       box.querySelectorAll("[data-arb-copy]").forEach((b) => b.addEventListener("click", async () => {
         const key = b.dataset.arbCopy;
         const el = box.querySelector(`[data-arb-text="${key}"]`);

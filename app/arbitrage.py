@@ -126,7 +126,7 @@ CRM_SYNONYMS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\b(back[\s-]?ups?|backup\w*|back\s+up)\b", re.I), "crm_backup"),
     (re.compile(r"\b(vlookup|lookup table\w*)\b", re.I), "vlookup"),
     (re.compile(r"\b(calculat\w*|formulas?|date[\s-]?math|business days?)\b", re.I), "calculator"),
-    (re.compile(r"\b(format\w*|standardiz\w*|cleanse|data[\s-]?clean\w*)\b", re.I), "format_clean"),
+    (re.compile(r"\b(format\w*|standardiz\w*|cleanse|data[\s-]?clean\w*|wes\s+for\s+zoho|autofill\s+fields?)\b", re.I), "format_clean"),
     (re.compile(r"\b(associat\w*)\b", re.I), "association"),
     (re.compile(r"\b(audit\w*|health[\s-]?check\w*|workflow mapping|configuration logs?)\b", re.I), "crm_audit"),
     (re.compile(r"\b(conversations?\s+export|export\s+conversations?|chat\s+export|inbox\s+export)\b", re.I), "conversation_export"),
@@ -234,7 +234,7 @@ def _cluster_hubspot_workflows(tools: list[dict]) -> list[dict]:
                     continue
                 tags_j = set(docs[j].split()) & STRONG_JOB_TAGS
                 shared_strong = tags_i & tags_j
-                if sim[i, j] >= 0.34 or (shared_strong and sim[i, j] >= 0.18):
+                if sim[i, j] >= 0.34 or (shared_strong and sim[i, j] >= 0.14):
                     group.append(j)
                     used.add(j)
             clusters.append(group)
@@ -261,13 +261,16 @@ def _cluster_hubspot_workflows(tools: list[dict]) -> list[dict]:
             "hubspot_apps": [
                 {
                     "name": m["name"],
+                    "slug": m.get("slug") or "",
+                    "vendor": m.get("vendor") or "",
+                    "wf_action_count": len(m.get("workflowActions") or []),
                     "installs": int(m.get("installs") or 0),
                     "rating": m.get("rating"),
                     "num_ratings": int(m.get("num_ratings") or 0),
                     "url": m.get("url") or "",
                     "description": m.get("description") or "",
                 }
-                for m in members[:5]
+                for m in members[:6]
             ],
             "hubspot_app_count": len(members),
             "buildability": build,
@@ -744,7 +747,9 @@ def find_wounded_incumbents(
         pain_depth = max(0.3, 5.0 - rating)
         store_mult = 1.25 if st == "zoho" else 1.0
         build_mult = 1.2 if build.startswith("FAST") else 0.92
-        score = round(math.log1p(revs) * pain_depth * churn["mult"] * store_mult * build_mult * 10.0, 1)
+        is_paid_inc = (app.get("pricing") or "").strip().lower() == "paid"
+        wtp_mult = 1.35 if is_paid_inc else 0.85
+        score = round(math.log1p(revs) * pain_depth * churn["mult"] * store_mult * build_mult * wtp_mult * 10.0, 1)
 
         cat_vel = zo_vel.get(cat) if st == "zoho" else None
         candidates.append({
@@ -756,6 +761,8 @@ def find_wounded_incumbents(
             "rating": round(rating, 2),
             "num_ratings": revs,
             "pricing": app.get("pricing") or "",
+            "is_paid_incumbent": is_paid_inc,
+            "wtp_label": "Paid-Proven WTP" if is_paid_inc else "Free-Anchored (validate WTP!)",
             "published_date": app.get("published_date"),
             "is_platform_sample": is_platform_sample,
             "url": app.get("url") or "",
@@ -769,13 +776,144 @@ def find_wounded_incumbents(
             "wounded_score": score,
             "why_safe": (
                 f"Zero native-mirage risk: {revs} real {('Zoho CRM' if st == 'zoho' else 'Pipedrive')} users already installed & reviewed this "
-                f"{'legacy Zoho sample ' if is_platform_sample else ''}utility at {rating:.2f}★ — proving native CRM doesn't solve it well, the SDK supports it, and buyers are actively unhappy."
+                f"{'legacy Zoho sample ' if is_platform_sample else ''}utility at {rating:.2f}★ — "
+                + ("and they are ALREADY paying for it!" if is_paid_inc else "but note it is FREE, so validate paid willingness-to-pay before building.")
             ),
             "pitch": _build_wounded_pitch(app, st, build),
         })
 
     candidates.sort(key=lambda c: (-c["wounded_score"], -c["num_ratings"], c["rating"]))
     return candidates[:limit]
+
+
+# ---------------------------------------------------------------------------
+# v10.1: Red-Team Hardening Gates (HubSpot Dollar Pricing, Bundle Pieces, Pipedrive SDK)
+# ---------------------------------------------------------------------------
+
+def summarize_workflow_pricing(wf: dict, hs_pricing: Optional[dict[str, dict]] = None) -> dict:
+    """Attach verified HubSpot dollar pricing & detect FREE loss-leaders (Red-Team Fix #1)."""
+    if not hs_pricing:
+        return {
+            "checked": False,
+            "tier": "UNCHECKED",
+            "label": "Pricing unchecked",
+            "is_free_only": False,
+            "min_monthly_usd": None,
+            "max_monthly_usd": None,
+            "one_time_usd": None,
+            "has_agency_pricing": False,
+            "arpu_mult": 1.0,
+        }
+
+    apps = wf.get("hubspot_apps") or []
+    matched = [hs_pricing[a["slug"]] for a in apps if a.get("slug") and a["slug"] in hs_pricing]
+    if not matched:
+        return {
+            "checked": False,
+            "tier": "UNCHECKED",
+            "label": "Pricing unchecked",
+            "is_free_only": False,
+            "min_monthly_usd": None,
+            "max_monthly_usd": None,
+            "one_time_usd": None,
+            "has_agency_pricing": False,
+            "arpu_mult": 1.0,
+        }
+
+    mo_mins = [p["min_monthly_usd"] for p in matched if p.get("min_monthly_usd")]
+    mo_maxs = [p["max_monthly_usd"] for p in matched if p.get("max_monthly_usd")]
+    ot_vals = [p["one_time_usd"] for p in matched if p.get("one_time_usd")]
+    has_agency = any(p.get("has_agency_pricing") for p in matched)
+    any_paid_model = any(p.get("tier") in ("PAID_RECURRING", "FREEMIUM_PAID", "PAID_ONE_TIME") for p in matched)
+
+    min_mo = min(mo_mins) if mo_mins else None
+    max_mo = max(mo_maxs) if mo_maxs else None
+    min_ot = min(ot_vals) if ot_vals else None
+
+    if max_mo and max_mo > 0:
+        tier = "HIGH_ARPU_PAID" if max_mo >= 99 else "PAID_RECURRING"
+        label = f"${int(round(min_mo))}–${int(round(max_mo))}/mo" if int(round(min_mo)) != int(round(max_mo)) else f"${int(round(max_mo))}/mo"
+        arpu_mult = 1.40 if max_mo >= 99 else (1.15 if max_mo >= 35 else 0.90)
+        is_free_only = False
+    elif min_ot and min_ot > 0:
+        tier = "PAID_ONE_TIME"
+        label = f"${int(round(min_ot))} one-time"
+        arpu_mult = 0.80
+        is_free_only = False
+    elif any_paid_model:
+        tier = "PAID_UNLISTED"
+        label = "Paid (unlisted $)"
+        arpu_mult = 1.0
+        is_free_only = False
+    else:
+        tier = "FREE_LOSS_LEADER"
+        label = "FREE ONLY (no paid proof)"
+        arpu_mult = 0.25
+        is_free_only = True
+
+    return {
+        "checked": True,
+        "tier": tier,
+        "label": label,
+        "is_free_only": is_free_only,
+        "min_monthly_usd": min_mo,
+        "max_monthly_usd": max_mo,
+        "one_time_usd": min_ot,
+        "has_agency_pricing": has_agency,
+        "arpu_mult": arpu_mult,
+    }
+
+
+def assess_bundle_risk(wf: dict, vendor_counts: dict[str, int]) -> dict:
+    """Detect micro-apps that are actually 1 piece of a multi-app vendor credit bundle (e.g. Integration Glue)."""
+    apps = wf.get("hubspot_apps") or []
+    vendors = [(a.get("vendor") or "").strip() for a in apps if (a.get("vendor") or "").strip()]
+    if not vendors:
+        return {"is_bundle_piece": False, "label": "", "vendor": "", "vendor_app_count": 0, "mult": 1.0}
+    bundle_vendors = [v for v in vendors if vendor_counts.get(v.lower(), 0) >= 4]
+    if len(bundle_vendors) == len(vendors):
+        v0 = bundle_vendors[0]
+        cnt = vendor_counts.get(v0.lower(), 0)
+        return {
+            "is_bundle_piece": True,
+            "label": f"Bundle piece ({v0} · {cnt} apps)",
+            "vendor": v0,
+            "vendor_app_count": cnt,
+            "mult": 0.50,
+            "reason": f"All HubSpot proof apps here belong to {v0}'s {cnt}-app credit bundle — standalone willingness-to-pay is weaker than standalone SaaS.",
+        }
+    return {"is_bundle_piece": False, "label": "", "vendor": vendors[0], "vendor_app_count": vendor_counts.get(vendors[0].lower(), 0), "mult": 1.0}
+
+
+def assess_pipedrive_sdk(wf: dict) -> dict:
+    """Detect HubSpot Custom Workflow Action apps that Pipedrive's Automation SDK cannot host natively (Red-Team Fix #3)."""
+    apps = wf.get("hubspot_apps") or []
+    wf_actions = sum(int(a.get("wf_action_count") or 0) for a in apps)
+    txt = f"{wf.get('workflow_title', '')} {wf.get('workflow_desc', '')}".lower()
+    tags = set(wf.get("core_tags") or [])
+    read_only_tags = {"crm_audit", "crm_backup", "org_chart", "deduplicate"}
+    if tags & read_only_tags and wf_actions == 0:
+        return {
+            "feasible": True,
+            "label": "Read-Only / REST Ready",
+            "reason": "Uses standard OAuth REST API (zero custom workflow action SDK required; 100% read-only safe).",
+            "mult": 1.10,
+        }
+    workflow_only_tags = {"split_test", "format_clean", "calculator", "vlookup", "webhook_api", "qr_code"}
+    is_wf_action_app = (wf_actions > 0 and ("workflow" in txt or bool(tags & workflow_only_tags)))
+    if is_wf_action_app:
+        return {
+            "feasible": False,
+            "label": "PIPEDRIVE SDK GAP",
+            "reason": "Relies on HubSpot Custom Workflow Action blocks; Pipedrive Automations does not support 3rd-party custom action blocks (webhooks/panels only).",
+            "mult": 0.28,
+        }
+    return {
+        "feasible": True,
+        "label": "REST / Panel Feasible",
+        "reason": "Buildable via Pipedrive REST API, webhooks, or App Panels.",
+        "mult": 1.0,
+    }
 
 
 def find_crm_arbitrage(
@@ -788,13 +926,16 @@ def find_crm_arbitrage(
     limit: int = 40,
     pd_kb_articles: Optional[list[dict]] = None,
     show_mirages: bool = False,
+    hs_pricing: Optional[dict[str, dict]] = None,
+    show_free_bundles: bool = False,
 ) -> dict:
-    """Rank proven HubSpot native micro-tools by empty/weak shelf space on Zoho CRM & Pipedrive (v10.0 Zero-Mirage)."""
+    """Rank proven HubSpot native micro-tools by empty/weak shelf space on Zoho CRM & Pipedrive (v10.1 Red-Team Hardened)."""
     target = (target_store or "both").lower().strip()
     if target not in ("both", "zoho", "pipedrive"):
         target = "both"
 
     native_tools = []
+    vendor_counts: dict[str, int] = {}
     for app in hubspot_apps:
         ok, build, why = is_native_micro_tool(app, min_installs=min_hs_installs)
         if not ok:
@@ -803,6 +944,9 @@ def find_crm_arbitrage(
         norm = normalize_job_text(txt)
         if not norm:
             continue
+        v_key = (app.get("vendor") or "").strip().lower()
+        if v_key:
+            vendor_counts[v_key] = vendor_counts.get(v_key, 0) + 1
         native_tools.append({**app, "_norm": norm, "_build": build, "_why": why})
 
     workflows = _cluster_hubspot_workflows(native_tools)
@@ -837,6 +981,7 @@ def find_crm_arbitrage(
     gaps = []
     mirages_hidden = 0
     mirages_detected = 0
+    free_bundles_hidden = 0
     counts = {
         "zoho_wide_open": 0,
         "zoho_weak": 0,
@@ -849,43 +994,64 @@ def find_crm_arbitrage(
         pd_eval = _evaluate_store_vacuum(wf, X_wf[i], pipedrive_apps, X_pd, pd_norms, "pipedrive")
         zo_mir = check_native_mirage(wf, "zoho", pd_kb_articles)
         pd_mir = check_native_mirage(wf, "pipedrive", pd_kb_articles)
+        pd_sdk = assess_pipedrive_sdk(wf)
         zo_eval["native_check"] = zo_mir
         pd_eval["native_check"] = pd_mir
+        pd_eval["sdk_check"] = pd_sdk
+
         if zo_mir["risk"] == "NATIVE_MIRAGE" or pd_mir["risk"] == "NATIVE_MIRAGE":
             mirages_detected += 1
 
-        if zo_mir["risk"] != "NATIVE_MIRAGE":
+        pricing_info = summarize_workflow_pricing(wf, hs_pricing)
+        bundle_info = assess_bundle_risk(wf, vendor_counts)
+        is_free_or_bundle = pricing_info["is_free_only"] or bundle_info["is_bundle_piece"]
+
+        if zo_mir["risk"] != "NATIVE_MIRAGE" and not is_free_or_bundle:
             if zo_eval["status"] == "wide_open":
                 counts["zoho_wide_open"] += 1
             elif zo_eval["status"] == "weak_field":
                 counts["zoho_weak"] += 1
-        if pd_mir["risk"] != "NATIVE_MIRAGE":
+        if pd_mir["risk"] != "NATIVE_MIRAGE" and pd_sdk["feasible"] and not is_free_or_bundle:
             if pd_eval["status"] == "wide_open":
                 counts["pipedrive_wide_open"] += 1
             elif pd_eval["status"] == "weak_field":
                 counts["pipedrive_weak"] += 1
 
         churn = classify_churn_profile(wf["workflow_title"], wf["workflow_desc"])
+        if pricing_info["tier"] == "PAID_ONE_TIME" and churn["profile"] != "ONE_TIME_CHURN_TRAP":
+            churn = {
+                "profile": "ONE_TIME_CHURN_TRAP",
+                "label": "One-time pricing risk",
+                "mult": 0.78,
+                "pivot_tip": "HubSpot proof app uses one-time pricing. Sell recurring Agency plans (multi-portal audits + weekly drift alerts) instead of 1-off SMB audits!",
+            }
         ap = assess_agency_and_portability(wf["workflow_title"], wf["workflow_desc"], wf.get("core_tags") or [])
+        if not pd_sdk["feasible"]:
+            ap["three_crm_portable"] = False
+            ap["portability_note"] = pd_sdk["reason"]
+
         build_m = 1.25 if wf["buildability"].startswith("FAST") else 0.90
-        ag_m = 1.12 if ap["agency_multiplier"] else 1.0
+        ag_m = 1.15 if (ap["agency_multiplier"] or pricing_info["has_agency_pricing"]) else 1.0
         port_m = 1.08 if ap["three_crm_portable"] else 1.0
         dem_s = math.log1p(max(1, wf["hubspot_installs"]))
+        econ_m = pricing_info["arpu_mult"] * bundle_info["mult"]
 
-        zo_score = round(vac_mult[zo_eval["status"]] * mirage_mult[zo_mir["risk"]] * churn["mult"] * build_m * ag_m * port_m * dem_s * 10.0, 1)
-        pd_score = round(vac_mult[pd_eval["status"]] * mirage_mult[pd_mir["risk"]] * churn["mult"] * build_m * ag_m * port_m * dem_s * 10.0, 1)
+        zo_score = round(vac_mult[zo_eval["status"]] * mirage_mult[zo_mir["risk"]] * churn["mult"] * build_m * ag_m * port_m * econ_m * dem_s * 10.0, 1)
+        pd_score = round(vac_mult[pd_eval["status"]] * mirage_mult[pd_mir["risk"]] * pd_sdk["mult"] * churn["mult"] * build_m * ag_m * port_m * econ_m * dem_s * 10.0, 1)
 
         if target == "zoho":
             best_store, best_eval, best_mir, score = "zoho", zo_eval, zo_mir, zo_score
         elif target == "pipedrive":
             best_store, best_eval, best_mir, score = "pipedrive", pd_eval, pd_mir, pd_score
         else:
-            # Prefer whichever twin store is NOT a native mirage and has the highest risk-adjusted score
             if zo_score >= pd_score:
                 best_store, best_eval, best_mir, score = "zoho", zo_eval, zo_mir, zo_score
             else:
                 best_store, best_eval, best_mir, score = "pipedrive", pd_eval, pd_mir, pd_score
 
+        if is_free_or_bundle and not show_free_bundles:
+            free_bundles_hidden += 1
+            continue
         if best_mir["risk"] == "NATIVE_MIRAGE" and not show_mirages:
             mirages_hidden += 1
             continue
@@ -900,10 +1066,13 @@ def find_crm_arbitrage(
             "hubspot_reviews": wf["hubspot_reviews"],
             "hubspot_apps": wf["hubspot_apps"],
             "hubspot_app_count": wf["hubspot_app_count"],
+            "hubspot_pricing": pricing_info,
+            "bundle_risk": bundle_info,
+            "pipedrive_sdk": pd_sdk,
             "buildability": wf["buildability"],
             "build_why": wf["build_why"],
             "churn": churn,
-            "agency_multiplier": ap["agency_multiplier"],
+            "agency_multiplier": ap["agency_multiplier"] or pricing_info["has_agency_pricing"],
             "agency_note": ap["agency_note"],
             "three_crm_portable": ap["three_crm_portable"],
             "portability_note": ap["portability_note"],
@@ -919,8 +1088,8 @@ def find_crm_arbitrage(
         gaps.append(item)
 
     mir_rank = {"CLEAR": 0, "PARTIAL_NATIVE": 1, "NATIVE_MIRAGE": 2}
-    status_rank = {"wide_open": 0, "weak_field": 1, "contested": 2}
-    gaps.sort(key=lambda g: (mir_rank[g["best_native_risk"]], status_rank[g["best_status"]], -g["arbitrage_score"], -g["hubspot_installs"]))
+    qual_rank = lambda g: (1 if (g["hubspot_pricing"]["is_free_only"] or g["bundle_risk"]["is_bundle_piece"]) else 0)
+    gaps.sort(key=lambda g: (qual_rank(g), mir_rank[g["best_native_risk"]], -g["arbitrage_score"], -g["hubspot_installs"]))
 
     wounded = find_wounded_incumbents(zoho_apps, pipedrive_apps, target_store=target, limit=20)
     zo_vel = compute_zoho_category_velocity(zoho_apps)
@@ -932,6 +1101,7 @@ def find_crm_arbitrage(
             "hubspot_total": len(hubspot_apps),
             "hubspot_native_tools": len(native_tools),
             "hubspot_workflows": len(workflows),
+            "hubspot_priced_checked": len(hs_pricing or {}),
             "zoho_total": len(zoho_apps),
             "pipedrive_total": len(pipedrive_apps),
             "pipedrive_kb_articles": len(pd_kb_articles or []),
@@ -940,14 +1110,15 @@ def find_crm_arbitrage(
             **counts,
             "mirages_hidden": mirages_hidden,
             "mirages_detected": mirages_detected,
+            "free_bundles_hidden": free_bundles_hidden,
             "wounded_count": len(wounded),
         },
         "zoho_category_velocity": top_zo_vel,
         "gaps": gaps[:limit],
         "wounded_incumbents": wounded,
         "honesty_note": (
-            "HubSpot installs are measured live company counts. Zoho CRM (1,255 extensions) & Pipedrive (546 apps) do not publish installs, "
-            "so they are used strictly for supply vacuum, broken-incumbent ratings & official KB Native-Feature Mirage filtering."
+            "HubSpot installs AND real dollar pricingPlans are measured live (filtering out FREE loss-leaders & multi-app credit bundles). "
+            "Zoho CRM (1,255) & Pipedrive (546) do not publish installs, so they are used strictly for supply vacuum, SDK feasibility & official KB Native-Feature Mirage filtering."
         ),
     }
 

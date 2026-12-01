@@ -399,3 +399,117 @@ async def search_zoho_kb_and_community(query: str, limit: int = 6) -> dict:
     _VERIFY_MEMO[key] = (time.time(), out)
     return out
 
+
+HUBSPOT_DETAIL_V3_URL = (
+    "https://app.hubspot.com/api/chirp-frontend-external/v1/gateway/"
+    "com.hubspot.marketplace.listing.details.rpc.MarketplaceListingDetailsRpc/getListingDetailsV3"
+)
+_HS_PRICE_CACHE_FILE = os.path.join(DATA_DIR, "hubspot_pricing_cache.json.gz")
+_HS_PRICE_MEMO: dict[str, dict] = {}
+
+
+def _parse_hs_pricing_payload(val: dict) -> dict:
+    plans = ((val.get("pricingPlans") or {}).get("value") or [])
+    mo_vals: list[float] = []
+    an_vals: list[float] = []
+    ot_vals: list[float] = []
+    models: set[str] = set()
+    has_free = False
+    for p in plans:
+        pv = (p.get("value") or {}) if isinstance(p, dict) else {}
+        ms = [m.get("value") for m in ((pv.get("pricingModel") or {}).get("value") or []) if isinstance(m, dict) and m.get("value")]
+        for m in ms:
+            models.add(str(m))
+            if m == "FREE":
+                has_free = True
+        mc = (pv.get("pricingMonthlyCenticents") or {}).get("value")
+        if mc:
+            mo_vals.append(round(float(mc) / 10000.0, 2))
+        ac = (pv.get("pricingAnnualCenticents") or {}).get("value")
+        if ac:
+            an_vals.append(round(float(ac) / 10000.0 / 12.0, 2))
+        oc = (pv.get("pricingOneTimeCenticents") or {}).get("value")
+        if oc:
+            ot_vals.append(round(float(oc) / 10000.0, 2))
+
+    rec_vals = mo_vals or an_vals
+    min_mo = min(rec_vals) if rec_vals else None
+    max_mo = max(rec_vals) if rec_vals else None
+    min_ot = min(ot_vals) if ot_vals else None
+    has_agency = bool((val.get("agencyPricingUrl") or {}).get("value"))
+
+    if max_mo and max_mo > 0:
+        tier = "FREEMIUM_PAID" if has_free else "PAID_RECURRING"
+        label = f"${int(round(min_mo))}–${int(round(max_mo))}/mo" if int(round(min_mo)) != int(round(max_mo)) else f"${int(round(max_mo))}/mo"
+    elif min_ot and min_ot > 0:
+        tier = "PAID_ONE_TIME"
+        label = f"${int(round(min_ot))} one-time"
+    elif has_free and not models - {"FREE"}:
+        tier = "FREE_ONLY"
+        label = "FREE ONLY"
+    elif "MONTHLY" in models or "ANNUAL" in models:
+        tier = "FREEMIUM_PAID" if has_free else "PAID_RECURRING"
+        label = "Paid (unlisted $)"
+    else:
+        tier = "FREE_OR_UNLISTED"
+        label = "Free / Unlisted $"
+
+    return {
+        "tier": tier,
+        "label": label,
+        "has_free": has_free,
+        "min_monthly_usd": min_mo,
+        "max_monthly_usd": max_mo,
+        "one_time_usd": min_ot,
+        "has_agency_pricing": has_agency,
+        "models": sorted(models),
+    }
+
+
+async def fetch_hubspot_pricing(slugs: list[str], ttl_days: float = 30.0, refresh: bool = False) -> dict[str, dict]:
+    """Fetch exact HubSpot pricingPlans via getListingDetailsV3 for a small list of native micro-tools (30d disk cache)."""
+    uniq = sorted({(s or "").strip() for s in slugs if (s or "").strip()})
+    if not uniq:
+        return {}
+
+    os.makedirs(DATA_DIR, exist_ok=True)
+    if not _HS_PRICE_MEMO and os.path.exists(_HS_PRICE_CACHE_FILE):
+        try:
+            with gzip.open(_HS_PRICE_CACHE_FILE, "rt", encoding="utf-8") as f:
+                _HS_PRICE_MEMO.update(json.load(f))
+        except Exception:
+            pass
+
+    now = time.time()
+    missing = [
+        s for s in uniq
+        if refresh or s not in _HS_PRICE_MEMO or (now - float(_HS_PRICE_MEMO[s].get("_ts", 0))) > ttl_days * 86400
+    ]
+
+    if missing:
+        sem = asyncio.Semaphore(8)
+        ua = {"User-Agent": "Mozilla/5.0 (compatible; opportunity-engine/10.1)", "Content-Type": "application/json"}
+        async with httpx.AsyncClient(timeout=15, headers=ua) as client:
+            async def one(slug: str):
+                async with sem:
+                    try:
+                        r = await client.post(HUBSPOT_DETAIL_V3_URL, json={"slug": slug, "language": "en"})
+                        if r.status_code == 200:
+                            val = (((r.json().get("data") or {}).get("listing") or {}).get("value") or {})
+                            parsed = _parse_hs_pricing_payload(val)
+                            parsed["_ts"] = now
+                            _HS_PRICE_MEMO[slug] = parsed
+                    except Exception:
+                        pass
+
+            await asyncio.gather(*[one(s) for s in missing])
+
+        try:
+            with gzip.open(_HS_PRICE_CACHE_FILE, "wt", encoding="utf-8") as f:
+                json.dump(_HS_PRICE_MEMO, f)
+        except Exception:
+            pass
+
+    return {s: {k: v for k, v in _HS_PRICE_MEMO[s].items() if k != "_ts"} for s in uniq if s in _HS_PRICE_MEMO}
+
+

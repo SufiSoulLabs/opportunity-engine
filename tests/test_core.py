@@ -1488,10 +1488,14 @@ def test_v90_api_arbitrage_endpoint(monkeypatch):
     async def fake_kb(**_kw):
         return []
 
+    async def fake_pr(slugs, **_kw):
+        return {}
+
     monkeypatch.setattr(zoho_pipedrive, "load_hubspot_raw", fake_hs)
     monkeypatch.setattr(zoho_pipedrive, "fetch_zoho_crm", fake_zo)
     monkeypatch.setattr(zoho_pipedrive, "fetch_pipedrive", fake_pd)
     monkeypatch.setattr(zoho_pipedrive, "fetch_pipedrive_kb_articles", fake_kb)
+    monkeypatch.setattr(zoho_pipedrive, "fetch_hubspot_pricing", fake_pr)
 
     client = TestClient(main.app)
     r = client.get("/api/arbitrage", params={"target": "both"})
@@ -1556,6 +1560,7 @@ def test_v100_wounded_incumbents_filters_external_saas_and_ranks_broken_utilitie
         {"id": "z2", "store": "zoho", "title": "Commission Management", "tagline": "Automatically calculate sales commissions in Zoho CRM.", "category": "Sales", "company": "zoho-corporation", "rating": 1.95, "num_ratings": 22, "pricing": "Free", "url": "https://z/2"},
         {"id": "z3", "store": "zoho", "title": "Data Formatter for Zoho CRM", "tagline": "Format phone numbers and clean CRM fields.", "category": "Productivity", "company": "indie", "rating": 1.50, "num_ratings": 4, "pricing": "Free", "published_date": "2025-05-01", "url": "https://z/3"},
         {"id": "z4", "store": "zoho", "title": "Checklist For Zoho CRM", "tagline": "Deal stage checklist inside Zoho CRM.", "category": "Productivity", "company": "zoho-corporation", "rating": 2.81, "num_ratings": 16, "pricing": "Free", "url": "https://z/4"},
+        {"id": "z5", "store": "zoho", "title": "Bulk Delete Attachments for Zoho CRM", "tagline": "Bulk delete CRM attachments to save storage.", "category": "Productivity", "company": "indie2", "rating": 1.00, "num_ratings": 4, "pricing": "Paid", "url": "https://z/5"},
     ]
     pipedrive = [
         {"id": "p1", "store": "pipedrive", "title": "QuickBooks", "tagline": "Sync accounting invoices.", "category": "Accounting", "company": "Intuit", "rating": 3.5, "num_ratings": 360, "url": "https://p/1"},
@@ -1565,9 +1570,10 @@ def test_v100_wounded_incumbents_filters_external_saas_and_ranks_broken_utilitie
     assert "Shopify for Zoho CRM" not in titles
     assert "QuickBooks" not in titles
     assert "Commission Management" in titles
-    assert "Data Formatter for Zoho CRM" in titles
-    assert "Checklist For Zoho CRM" in titles
-    assert out[0]["title"] == "Commission Management"
+    assert "Bulk Delete Attachments for Zoho CRM" in titles
+    by_t = {w["title"]: w for w in out}
+    assert by_t["Bulk Delete Attachments for Zoho CRM"]["is_paid_incumbent"] is True
+    assert by_t["Commission Management"]["is_paid_incumbent"] is False
 
 
 def test_v100_api_arbitrage_and_live_verify_endpoint(monkeypatch):
@@ -1594,6 +1600,42 @@ def test_v100_api_arbitrage_and_live_verify_endpoint(monkeypatch):
     body = r.json()
     assert len(body["zoho_community"]) == 1 and body["zoho_community"][0]["comments"] == 64
     assert len(body["pipedrive_kb"]) == 1 and "duplicate-a-deal" in body["pipedrive_kb"][0]["slug"]
+
+
+def test_v101_red_team_pricing_bundle_and_pipedrive_sdk_gates():
+    from app import arbitrage
+
+    hs = [
+        {"slug": "howly", "name": "Howly | Portal Audits", "vendor": "Howly", "description": "Map and audit HubSpot workflows read-only.", "installs": 247, "workflowActions": [], "builtByHubSpot": False, "url": "https://hs/howly"},
+        {"slug": "split-free", "name": "Split Test Automation", "vendor": "Seventh Sense", "description": "Run A/B split tests natively in HubSpot workflows.", "installs": 805, "workflowActions": ["Split 2", "Split 3"], "builtByHubSpot": False, "url": "https://hs/split"},
+        {"slug": "ig1", "name": "Workflow Data Format Actions", "vendor": "Integration Glue", "description": "Clean and format phone numbers in HubSpot workflows.", "installs": 551, "workflowActions": ["Format"], "builtByHubSpot": False, "url": "https://hs/ig1"},
+        {"slug": "ig2", "name": "Workflow Generate Code Actions", "vendor": "Integration Glue", "description": "Generate QR codes in HubSpot workflows.", "installs": 371, "workflowActions": ["QR"], "builtByHubSpot": False, "url": "https://hs/ig2"},
+        {"slug": "ig3", "name": "Workflow Associations Manager", "vendor": "Integration Glue", "description": "Manage HubSpot association labels in workflows.", "installs": 600, "workflowActions": ["Assoc"], "builtByHubSpot": False, "url": "https://hs/ig3"},
+        {"slug": "ig4", "name": "Workflow Calculation Actions", "vendor": "Integration Glue", "description": "Calculate date formulas in HubSpot workflows.", "installs": 570, "workflowActions": ["Calc"], "builtByHubSpot": False, "url": "https://hs/ig4"},
+    ]
+    hs_pricing = {
+        "howly": {"tier": "FREEMIUM_PAID", "label": "$99–$399/mo", "has_free": True, "min_monthly_usd": 99.0, "max_monthly_usd": 399.0, "one_time_usd": None, "has_agency_pricing": True},
+        "split-free": {"tier": "FREE_ONLY", "label": "FREE ONLY", "has_free": True, "min_monthly_usd": None, "max_monthly_usd": None, "one_time_usd": None, "has_agency_pricing": False},
+        "ig1": {"tier": "FREEMIUM_PAID", "label": "$19–$499/mo", "has_free": True, "min_monthly_usd": 19.0, "max_monthly_usd": 499.0, "one_time_usd": None, "has_agency_pricing": True},
+        "ig2": {"tier": "FREEMIUM_PAID", "label": "$19–$499/mo", "has_free": True, "min_monthly_usd": 19.0, "max_monthly_usd": 499.0, "one_time_usd": None, "has_agency_pricing": True},
+        "ig3": {"tier": "FREEMIUM_PAID", "label": "$19–$499/mo", "has_free": True, "min_monthly_usd": 19.0, "max_monthly_usd": 499.0, "one_time_usd": None, "has_agency_pricing": True},
+        "ig4": {"tier": "FREEMIUM_PAID", "label": "$19–$499/mo", "has_free": True, "min_monthly_usd": 19.0, "max_monthly_usd": 499.0, "one_time_usd": None, "has_agency_pricing": True},
+    }
+    res = arbitrage.find_crm_arbitrage(hs, [], [], target_store="both", hs_pricing=hs_pricing, show_free_bundles=False)
+    assert len(res["gaps"]) == 1
+    assert res["gaps"][0]["workflow_title"] == "Howly | Portal Audits"
+    assert res["gaps"][0]["hubspot_pricing"]["tier"] == "HIGH_ARPU_PAID"
+    assert res["gaps"][0]["pipedrive_sdk"]["feasible"] is True
+    assert res["summary"]["free_bundles_hidden"] == 5
+
+    res_all = arbitrage.find_crm_arbitrage(hs, [], [], target_store="both", hs_pricing=hs_pricing, show_free_bundles=True)
+    by_t = {g["workflow_title"]: g for g in res_all["gaps"]}
+    assert by_t["Split Test Automation"]["hubspot_pricing"]["is_free_only"] is True
+    assert by_t["Split Test Automation"]["pipedrive_sdk"]["feasible"] is False
+    assert by_t["Split Test Automation"]["three_crm_portable"] is False
+    assert by_t["Workflow Data Format Actions"]["bundle_risk"]["is_bundle_piece"] is True
+    assert res_all["gaps"][0]["workflow_title"] == "Howly | Portal Audits"
+
 
 
 
