@@ -124,6 +124,11 @@
         <div class="field narrow"><label for="t-mins">Min sample ≥</label><input id="t-mins" name="min_sample" type="number" step="any" min="0"></div>
         <div class="field narrow"><label for="t-puser">Your odds (%)</label><input id="t-puser" name="p_user_pct" type="number" step="1" min="1" max="99" placeholder="e.g. 15"></div>
       </div>
+      <div class="trow2">
+        <div class="field grow"><label for="t-ship">If-then ship plan <span class="muted">(day, time &amp; first action — Rule 19)</span></label><input id="t-ship" name="ship_plan" type="text" placeholder="e.g. Tomorrow 9am — scaffold MVP"></div>
+        <div class="field narrow"><label for="t-esth">Est. hours</label><input id="t-esth" name="est_hours" type="number" step="0.5" min="0.5" placeholder="e.g. 12"></div>
+      </div>
+      <p class="warn-inline" id="test-intent-warn"></p>
       <p class="muted small">Once you start, these fields lock with a hash. Below the min sample → <b>inconclusive</b> (doesn't corrupt niche odds); otherwise pass/kill comes strictly from the pass mark.</p>
       <p class="error-inline" id="test-msg"></p>
       <div class="outcome"><button class="btn-primary" type="submit">Lock &amp; start</button><button class="btn-ghost" type="button" id="test-cancel">Cancel</button></div>

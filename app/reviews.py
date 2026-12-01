@@ -46,10 +46,10 @@ _FIXABLE_WORDS = [w for k in ("Paywall / upsell / pricing", "Slow / bloated", "H
 # Phase 4.3: Strict verified workaround patterns (high precision — 0 matches honestly beats false positives)
 _WORKAROUND_RE = re.compile(
     r"\b(workaround|work around|switched to|moving to|moved to|migrated to|"
-    r"export(ing)? to (excel|csv|sheets)|manual(ly)? (copy|export|track|update|spreadsheet)|"
+    r"export(ing)? to (excel|csv|sheets|spreadsheets)|manual(ly)? (copy|export|track|update|spreadsheet)|"
     r"had to (write|build|use|create) (a |our own )?(script|workaround|spreadsheet|macro)|"
     r"custom script|functions\.php|zapier|make\.com|cron job|built our own|"
-    r"hacked together|using (excel|google sheets|spreadsheets) instead)\b",
+    r"hacked together|using (excel|google sheets|google spreadsheets|spreadsheets) instead)\b",
     re.I,
 )
 
@@ -112,11 +112,25 @@ def _llm(niche: Niche, neg: list[dict]) -> list[dict] | None:
 
 def mine(niche: Niche, reviews_by_listing: dict[str, list[dict]]) -> dict:
     allr = [r for rs in reviews_by_listing.values() for r in rs]
-    neg_raw = [r for r in allr if r["rating"] <= 3]
-    neg = [r for r in neg_raw if not _is_external_wall(f"{r['title']}. {r['body']}".lower())]
-    filtered = len(neg_raw) - len(neg)
+    neg_all = [r for r in allr if r["rating"] <= 3]
+    neg_text = [r for r in neg_all if r.get("has_text", True) and len(r.get("body") or "") >= 10]
+    neg = [r for r in neg_text if not _is_external_wall(f"{r['title']}. {r['body']}".lower())]
+    filtered = len(neg_text) - len(neg)
+    # Rules 12 & 14: 1-2* share, rating spread, and incumbent response rate to negative reviews
+    ratings = [float(r["rating"]) for r in allr if r.get("rating") is not None]
+    low_share = (sum(1 for x in ratings if x <= 2.0) / len(ratings)) if len(ratings) >= 5 else None
+    if len(ratings) >= 5:
+        mu = sum(ratings) / len(ratings)
+        spread = (sum((x - mu) ** 2 for x in ratings) / len(ratings)) ** 0.5
+    else:
+        spread = None
+    resp_neg = [r for r in neg_all if "responded" in r]
+    v_resp = (sum(1 for r in resp_neg if r["responded"]) / len(resp_neg)) if len(resp_neg) >= 5 else None
     out = {"reviews_read": len(allr), "negative_reviews": len(neg),
            "external_walls_filtered": filtered,
+           "low_star_share": round(low_share, 3) if low_share is not None else None,
+           "rating_spread": round(spread, 2) if spread is not None else None,
+           "vendor_response_rate": round(v_resp, 3) if v_resp is not None else None,
            "sources": list(reviews_by_listing.keys()),
            "workarounds": _workarounds(neg),
            "themes": _themes(neg), "llm_needs": _llm(niche, neg),
@@ -128,10 +142,12 @@ def mine(niche: Niche, reviews_by_listing: dict[str, list[dict]]) -> dict:
 def structural_gaps(niche: Niche, platform: str) -> list[str]:
     """Gap evidence derivable without review text (used for every platform)."""
     m, sc = niche.metrics, niche.metrics["status_counts"]
+    un = niche.unmet_needs or {}
     g = []
     if sc["abandoned"] and m["abandoned_share"] >= 0.01:
+        sw = f" (switching cost: {m['switching_cost']} — est.)" if m.get("switching_cost") else ""
         g.append(f"{sc['abandoned']} abandoned/under-maintenance listing(s) holding "
-                 f"{m['abandoned_share']:.0%} of demand")
+                 f"{m['abandoned_share']:.0%} of demand{sw}")
     if sc["weak"]:
         why = f"rated < {config.WEAK_RATING}★ or legacy Connect EOL" if platform == "atlassian" else f"rated < {config.WEAK_RATING}★"
         g.append(f"{sc['weak']} weak incumbent(s) ({why})")
@@ -139,8 +155,12 @@ def structural_gaps(niche: Niche, platform: str) -> list[str]:
         g.append(f"{sc['unproven']}/{m['listings']} listings have too few reviews to prove quality")
     if m.get("unresolved_support_share") and m["unresolved_support_share"] >= 0.3:
         g.append(f"{m['unresolved_support_share']:.0%} of recent support threads unresolved")
+    if un.get("vendor_response_rate") is not None and un["vendor_response_rate"] < 0.25:
+        g.append(f"Inattentive incumbents: leaders replied to only {un['vendor_response_rate']:.0%} of recent negative reviews")
     if m.get("negative_review_share") and m["negative_review_share"] >= 0.12:
         g.append(f"{m['negative_review_share']:.0%} of all ratings are 1–2★")
+    elif un.get("low_star_share") and un["low_star_share"] >= 0.20:
+        g.append(f"{un['low_star_share']:.0%} of recent reviews are 1–2★ (rating spread {un.get('rating_spread') or 0:.2f}★)")
     if m["quality_count"] == 0:
         g.append("No listing meets the quality bar")
     if m.get("new_entrant_share", 0) >= 0.2:

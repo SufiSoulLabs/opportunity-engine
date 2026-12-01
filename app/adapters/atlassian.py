@@ -359,7 +359,7 @@ async def niche_pricing(keys: list[str], team_users: int = 25) -> dict[str, floa
 
 
 async def recent_reviews(keys: list[str], limit: int = 30) -> dict[str, list[dict]]:
-    """Fetch recent 1-3* review text for top incumbents (plugs straight into reviews.mine)."""
+    """Fetch recent reviews (1-5*) + vendor reply flag for top incumbents (Rules 12 & 14; 0 extra calls)."""
     keys = list(dict.fromkeys(keys))
     out: dict[str, list[dict]] = {}
     sem = asyncio.Semaphore(6)
@@ -374,8 +374,14 @@ async def recent_reviews(keys: list[str], limit: int = 30) -> dict[str, list[dic
                 for rv in (r.json().get("_embedded") or {}).get("reviews") or []:
                     stars = int(rv.get("stars") or 5)
                     txt = _clean(rv.get("review"))
-                    if stars <= 3 and len(txt) >= 15:
-                        revs.append({"title": f"{stars}★ review", "body": txt, "rating": stars})
+                    responded = bool((rv.get("_embedded") or {}).get("response"))
+                    if stars <= 3 and len(txt) < 15:
+                        # Still count rating & response stats even if review text is empty
+                        revs.append({"title": f"{stars}★ review", "body": txt, "rating": stars,
+                                     "responded": responded, "has_text": False})
+                    else:
+                        revs.append({"title": f"{stars}★ review", "body": txt, "rating": stars,
+                                     "responded": responded, "has_text": bool(txt)})
                 if revs:
                     out[key] = revs
             except Exception:

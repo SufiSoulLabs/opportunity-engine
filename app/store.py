@@ -43,6 +43,9 @@ _TEST_MIGRATIONS = (
     ("min_sample", "REAL"),
     ("p_user", "REAL"),
     ("sample_reached", "REAL"),
+    ("ship_plan", "TEXT"),
+    ("est_hours", "REAL"),
+    ("actual_hours", "REAL"),
 )
 
 
@@ -195,9 +198,11 @@ def regime_tracking(platform: str, since_iso: str, traction: float, min_days: in
 TEST_COLS = ("id", "created_ts", "run_id", "platform", "niche_label", "niche_keywords", "p_engine",
              "theory", "hypothesis", "metric", "threshold", "deadline", "card_hash", "status",
              "result_value", "result_notes", "closed_ts", "traction", "traction_ts",
-             "sample_metric", "min_sample", "p_user", "sample_reached")
+             "sample_metric", "min_sample", "p_user", "sample_reached",
+             "ship_plan", "est_hours", "actual_hours")
 _LOCKED = ("niche_label", "p_engine", "theory", "hypothesis", "metric", "threshold", "deadline")
 _LOCKED_V51 = ("sample_metric", "min_sample", "p_user")
+_LOCKED_V52 = ("ship_plan", "est_hours")
 
 
 def card_hash(t: dict) -> str:
@@ -206,7 +211,10 @@ def card_hash(t: dict) -> str:
     if any(t.get(k) is not None for k in _LOCKED_V51):
         for k in _LOCKED_V51:
             d[k] = t.get(k)
-    for k in ("p_engine", "threshold", "created_ts", "min_sample", "p_user"):     # SQLite REAL round-trip
+    if any(t.get(k) is not None for k in _LOCKED_V52):
+        for k in _LOCKED_V52:
+            d[k] = t.get(k)
+    for k in ("p_engine", "threshold", "created_ts", "min_sample", "p_user", "est_hours"):
         if k in d and d[k] is not None:
             d[k] = float(d[k])
     payload = json.dumps(d, sort_keys=True)
@@ -219,12 +227,13 @@ def create_test(t: dict) -> int:
     with conn() as c:
         cur = c.execute(
             "INSERT INTO tests (created_ts, run_id, platform, niche_label, niche_keywords, p_engine, theory, "
-            "hypothesis, metric, threshold, deadline, card_hash, sample_metric, min_sample, p_user) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "hypothesis, metric, threshold, deadline, card_hash, sample_metric, min_sample, p_user, ship_plan, est_hours) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (t["created_ts"], t.get("run_id"), t["platform"], t["niche_label"],
              json.dumps(t.get("niche_keywords") or []), t["p_engine"], t["theory"], t["hypothesis"],
              t["metric"], t["threshold"], t["deadline"], t["card_hash"],
-             t.get("sample_metric"), t.get("min_sample"), t.get("p_user")))
+             t.get("sample_metric"), t.get("min_sample"), t.get("p_user"),
+             t.get("ship_plan"), t.get("est_hours")))
         return cur.lastrowid
 
 
@@ -247,7 +256,8 @@ def get_test(tid: int) -> dict | None:
     return _row(r) if r else None
 
 
-def close_test(tid: int, value: float, notes: str | None, sample_reached: float | None = None) -> dict:
+def close_test(tid: int, value: float, notes: str | None,
+               sample_reached: float | None = None, actual_hours: float | None = None) -> dict:
     """Verdict comes from the PRE-REGISTERED threshold & minimum sample, not from the operator.
 
     Phase 5.3: If a minimum qualified sample was locked and not reached, verdict is 'inconclusive'
@@ -263,8 +273,8 @@ def close_test(tid: int, value: float, notes: str | None, sample_reached: float 
     else:
         status = "pass" if value >= t["threshold"] else "kill"
     with conn() as c:
-        c.execute("UPDATE tests SET status=?, result_value=?, result_notes=?, sample_reached=?, closed_ts=? WHERE id=?",
-                  (status, value, notes, sample_reached, time.time(), tid))
+        c.execute("UPDATE tests SET status=?, result_value=?, result_notes=?, sample_reached=?, actual_hours=?, closed_ts=? WHERE id=?",
+                  (status, value, notes, sample_reached, actual_hours, time.time(), tid))
     return get_test(tid)
 
 

@@ -58,8 +58,14 @@
   function show(id) { $("#" + id).classList.remove("hidden"); }
   function hide(id) { $("#" + id).classList.add("hidden"); }
 
+  let blindMode = false;
+  let blindScores = {};
+
   function render(res) {
     current = res;
+    blindMode = false;
+    blindScores = {};
+    $("#results").classList.remove("blind");
     const ln = res.lanes || {};
     const laneLine = res.lanes
       ? ` · <span class="tag ${ln.safe_entry ? "tag-high" : "tag-low"}">${ln.safe_entry || 0} safe entry</span> <span class="tag tag-assume">${ln.caution || 0} caution</span> <span class="tag tag-measured">${ln.early_wave || 0} early-wave</span>`
@@ -74,8 +80,15 @@
           <span class="arrow">→</span> ranked by <b>${esc(res.assumptions.rank_by)}</b></div>
         ${emptySafe}
       </div>
-      <div class="funnel">${res.elapsed_s}s · ${esc(res.generated_at.replace("T", " ").replace("Z", " UTC"))}</div>
+      <div class="funnel">${res.elapsed_s}s · ${esc(res.generated_at.replace("T", " ").replace("Z", " UTC"))} ·
+        <button type="button" class="blind-btn" id="blind-toggle" title="Rule 20: hide ranks & EV while you rate each niche 1-5 independently">Blind review</button></div>
       ${diagnostics(res)}`;
+    $("#blind-toggle").addEventListener("click", () => {
+      blindMode = !blindMode;
+      $("#results").classList.toggle("blind", blindMode);
+      $("#blind-toggle").classList.toggle("on", blindMode);
+      $("#blind-toggle").textContent = blindMode ? "Reveal ranks & EV" : "Blind review";
+    });
 
     const top = res.top;
     if (!top.length) {
@@ -85,6 +98,23 @@
       const hi = Math.max(...top.map((n) => n.ev.mrr_p90));
       $("#cards").innerHTML = top.map((n) => card(n, res, lo, hi)).join("");
       $("#cards").querySelectorAll("[data-start-test]").forEach((b) => b.addEventListener("click", startTest));
+      $("#cards").querySelectorAll("[data-blind-score]").forEach((b) => b.addEventListener("click", () => {
+        const lbl = b.dataset.label, sc = parseInt(b.dataset.blindScore, 10);
+        blindScores[lbl] = sc;
+        const bar = b.closest(".blind-bar");
+        bar.querySelectorAll("[data-blind-score]").forEach((x) => x.classList.toggle("on", parseInt(x.dataset.blindScore, 10) === sc));
+        const tag = bar.querySelector(".blind-saved");
+        if (tag) tag.textContent = `your blind score: ${sc}/5`;
+      }));
+      $("#cards").querySelectorAll("[data-pos-run]").forEach((b) => b.addEventListener("click", async () => {
+        const box = b.closest(".pos-box"), inp = box.querySelector("input"), out = box.querySelector(".pos-out");
+        out.textContent = "Scoring…";
+        const r = await fetch("/api/positioning", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ run_id: current.run_id, niche_label: b.dataset.posRun, draft_text: inp.value }) });
+        const d = await r.json();
+        if (!r.ok) { out.textContent = d.detail || "Couldn't score"; return; }
+        out.innerHTML = `Similarity to top winners <b>${(d.sim_top * 100).toFixed(0)}%</b> · to typical listings <b>${(d.sim_typical * 100).toFixed(0)}%</b> · distinctiveness <b>${d.distinctiveness >= 0 ? "+" : ""}${(d.distinctiveness * 100).toFixed(0)}%</b><br>${esc(d.verdict)}`;
+      }));
     }
 
     $("#ranked-count").textContent = res.ranked.length;
@@ -196,21 +226,27 @@
     const laneBadge = m.lane === "safe_entry" ? `<span class="tag tag-high">safe entry</span>`
       : m.lane === "early_wave" ? `<span class="tag tag-measured">early-wave</span>`
       : m.lane === "caution" ? `<span class="tag tag-assume" title="${esc((m.lane_reasons || []).join(", "))}">caution</span>` : "";
-    const tnTag = e.test_next_rank != null ? `<span class="tag ${e.test_next_rank <= 3 ? "tag-high" : "tag-measured"}" title="Weitzman Pandora's-box test order">test next #${e.test_next_rank}</span>` : "";
+    const tnTag = e.test_next_rank != null ? `<span class="tag tn-tag ${e.test_next_rank <= 3 ? "tag-high" : "tag-measured"}" title="Weitzman Pandora's-box test order">test next #${e.test_next_rank}</span>` : "";
     const unstTag = m.unstable ? `<span class="tag tag-low" title="Appeared in top 10 in fewer than 3 of 5 random seeds">unstable</span>` : "";
     const engSub = res.active_ranker && res.active_ranker !== "engine" && e.engine_rank ? `<span class="stability">engine #${e.engine_rank}</span>` : "";
     const paidSub = m.cohort && m.cohort.paid_entrants != null ? ` · paid ${m.cohort.paid_successes}/${m.cohort.paid_entrants}` : "";
     const p1Sub = m.page1_newcomer_share_24m != null ? ` · Page-1 24m ${pct(m.page1_newcomer_share_24m)}` : "";
+    const swSub = m.switching_cost ? ` · switching: ${m.switching_cost.toLowerCase()} (est.)` : "";
+    const repSub = un.vendor_response_rate != null ? ` · leader replies ${pct(un.vendor_response_rate)}` : "";
     return `<article class="card">
       <div class="card-head">
         <div class="rank">${e.rank}</div>
-        <div><h2 class="card-title">${esc(n.label)}</h2><p class="thesis">${esc(pb.thesis || "")}</p></div>
+        <div><h2 class="card-title">${esc(n.label)}</h2><p class="thesis">${esc(pb.thesis || "")}</p>
+          <div class="blind-bar"><span class="muted small">Blind gap score (Rule 20):</span>
+            ${[1, 2, 3, 4, 5].map((k) => `<button type="button" class="blind-btn" data-blind-score="${k}" data-label="${esc(n.label)}">${k}</button>`).join("")}
+            <span class="muted small blind-saved"></span></div>
+        </div>
         <div class="head-right">${laneBadge}${tnTag}${unstTag}${conf(m.confidence)}<span class="tag tag-measured">measured</span>
           ${engSub}<span class="stability">top-3 in <b>${pct(e.top_k_stability)}</b> of sims</span></div>
       </div>
       <div class="metrics">
         <div class="metric"><div class="k">Demand</div><div class="v">${num(m.demand)}</div><div class="s">${esc(unit)}</div></div>
-        <div class="metric"><div class="k">Displaceable</div><div class="v">${pct(m.underserved_share)}</div><div class="s">${num(m.displaceable_demand)} ${esc(unit.split(" ").pop())}</div></div>
+        <div class="metric"><div class="k">Displaceable</div><div class="v">${pct(m.underserved_share)}</div><div class="s">${num(m.displaceable_demand)} ${esc(unit.split(" ").pop())}${swSub}</div></div>
         <div class="metric"><div class="k">Momentum</div><div class="v">${mom(m.momentum)}</div>${growth}</div>
         <div class="metric"><div class="k">Quality incumbents</div><div class="v">${m.quality_count}<span class="muted" style="font-size:14px"> / ${m.listings}</span></div><div class="s">top-3 hold ${pct(m.top3_share)}${p1Sub}</div></div>
         <div class="metric"><div class="k">Entrants who won</div><div class="v">${record(m.cohort)}</div><div class="s">${m.cohort && m.cohort.expected != null ? `vs ${m.cohort.expected.toFixed(1)} expected${paidSub}` : "no cohort data"}</div></div>
@@ -231,7 +267,7 @@
           <h3>Wedge</h3><p class="wedge">${esc(pb.wedge || "")}</p>
           ${n.structural_gaps.length ? `<h3>Gap evidence</h3><ul class="gaps">${n.structural_gaps.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
           ${waHtml}
-          ${themes.length ? `<h3>Complaints in ${un.negative_reviews} fixable negative reviews ${isLlm ? `<span class="tag tag-assume">LLM-inferred</span>` : ""}<span class="muted small">${extNote}</span></h3>` +
+          ${themes.length ? `<h3>Complaints in ${un.negative_reviews} fixable negative reviews ${isLlm ? `<span class="tag tag-assume">LLM-inferred</span>` : ""}<span class="muted small">${extNote}${repSub}</span></h3>` +
             themes.slice(0, 3).map((t) => `<div class="theme"><div class="theme-head"><span>${esc(t.theme)}</span><span class="muted">${pct(t.share)}</span></div>
               <div class="bar"><i style="width:${Math.round(t.share * 100)}%"></i></div>${t.quotes && t.quotes[0] ? `<p class="quote">“${esc(t.quotes[0])}”</p>` : ""}</div>`).join("") : ""}
           ${n.flags.length ? `<h3>Flags</h3><ul class="flags">${n.flags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : ""}
@@ -243,6 +279,10 @@
           ${winners(m.cohort, unit)}
           <h3>14-day validation test</h3>
           <div class="test"><p>${esc(pb.test || "")}</p><p class="kill">${esc(pb.kill || "")}</p></div>
+          <details><summary class="muted small" style="cursor:pointer;margin-top:10px">Check my listing copy (Rule 29 — Optimal Distinctiveness)</summary>
+            <div class="pos-box"><span class="muted small">Compare your draft title + tagline against top winners (aim high) vs typical listings (aim low).</span>
+              <div class="pos-row"><input type="text" placeholder="e.g. Sprint Capacity Grid for Jira — Fast auto-save team load planner"><button type="button" class="btn-ghost" data-pos-run="${esc(n.label)}">Score</button></div>
+              <div class="pos-out"></div></div></details>
           <details><summary class="muted small" style="cursor:pointer;margin-top:10px">If it passes: next 30 days</summary>
             <ol class="next">${(pb.if_pass_next_30d || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>
           ${n.my_tests ? `<div class="mytest"><span class="k">Your tests here</span> odds ${odds(n.my_tests.prior)} → <b>${odds(n.my_tests.posterior)}</b>
@@ -256,6 +296,15 @@
     </article>`;
   }
 
+  function checkIntentWarn() {
+    const v = ($("#t-metric") && $("#t-metric").value || "").toLowerCase();
+    const hit = ["waitlist", "upvote", "survey", "likes"].find((w) => v.includes(w));
+    $("#test-intent-warn").textContent = hit
+      ? `Heads up (Rule 6): “${hit}” measures stated intent, not real behavior. With AI building an MVP in 1–2 days, prefer real installs or active usage.`
+      : "";
+  }
+  if ($("#t-metric")) $("#t-metric").addEventListener("input", checkIntentWarn);
+
   async function startTest(ev) {
     const label = ev.currentTarget.dataset.label;
     const r = await fetch(`/api/tests/draft?run_id=${encodeURIComponent(current.run_id)}&label=${encodeURIComponent(label)}`);
@@ -264,10 +313,11 @@
     const f = $("#test-form");
     $("#test-niche").textContent = label;
     $("#test-odds").textContent = odds(d.p_engine);
-    ["theory", "hypothesis", "metric", "threshold", "deadline", "sample_metric", "min_sample"].forEach((k) => {
+    ["theory", "hypothesis", "metric", "threshold", "deadline", "sample_metric", "min_sample", "ship_plan", "est_hours"].forEach((k) => {
       if (f.elements[k]) f.elements[k].value = d[k] ?? "";
     });
     if (f.elements.p_user_pct) f.elements.p_user_pct.value = d.p_user != null ? Math.round(d.p_user * 100) : "";
+    checkIntentWarn();
     f.dataset.label = label;
     $("#test-msg").textContent = "";
     $("#test-dialog").showModal();
@@ -278,10 +328,12 @@
     const f = e.currentTarget, el = f.elements;
     const ms = el.min_sample && el.min_sample.value !== "" ? parseFloat(el.min_sample.value) : null;
     const pu = el.p_user_pct && el.p_user_pct.value !== "" ? parseFloat(el.p_user_pct.value) / 100.0 : null;
+    const eh = el.est_hours && el.est_hours.value !== "" ? parseFloat(el.est_hours.value) : null;
     const body = { run_id: current.run_id, niche_label: f.dataset.label, theory: el.theory.value, hypothesis: el.hypothesis.value,
       metric: el.metric.value, threshold: parseFloat(el.threshold.value), deadline: el.deadline.value,
       sample_metric: el.sample_metric && el.sample_metric.value.trim() ? el.sample_metric.value.trim() : null,
-      min_sample: ms, p_user: pu };
+      min_sample: ms, p_user: pu,
+      ship_plan: el.ship_plan && el.ship_plan.value.trim() ? el.ship_plan.value.trim() : null, est_hours: eh };
     const r = await fetch("/api/tests", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!r.ok) { $("#test-msg").textContent = (await r.json()).detail || "Couldn't save"; return; }
     $("#test-dialog").close();
@@ -304,6 +356,7 @@
       let act = "";
       if (t.status === "open") act = `<div class="tact"><input type="number" step="any" placeholder="${esc(t.metric)}" data-val="${t.id}" aria-label="Result value">
           ${t.min_sample != null ? `<input type="number" step="any" placeholder="sample (${esc(t.sample_metric || "n")})" data-samp="${t.id}" aria-label="Sample reached">` : ""}
+          <input type="number" step="0.5" placeholder="actual hrs" data-hrs="${t.id}" aria-label="Actual build hours" style="width:110px">
           <input type="text" placeholder="notes (optional)" data-notes="${t.id}" aria-label="Notes"><button class="btn-ghost" data-close="${t.id}">Record result</button></div>`;
       else if (t.status === "pass" && t.traction == null) act = `<div class="tact"><span class="small">Did it reach traction later?</span>
           <button class="btn-ghost pass" data-trac="${t.id}" data-yes="1">Yes</button><button class="btn-ghost killb" data-trac="${t.id}" data-yes="0">No</button></div>`;
@@ -311,10 +364,12 @@
       const piv = t.pivots && t.pivots.length ? `<div class="small">Nearby niches to try next: ${t.pivots.map((p) => `<b>${esc(p.label)}</b> (#${p.rank}, odds ${odds(p.odds)})`).join(" · ")}</div>` : "";
       const minSTxt = t.min_sample != null ? ` · min sample ≥ ${t.min_sample} ${esc(t.sample_metric || "")}${t.sample_reached != null ? ` (reached <b>${t.sample_reached}</b>)` : ""}` : "";
       const puTxt = t.p_user != null ? ` · your odds ${odds(t.p_user)}` : "";
+      const hrsTxt = t.est_hours != null ? ` · build est ${t.est_hours}h${t.actual_hours != null ? ` → actual <b>${t.actual_hours}h</b>` : ""}` : "";
+      const shipTxt = t.ship_plan ? `<div class="muted small">Ship plan: ${esc(t.ship_plan)}</div>` : "";
       return `<li class="trow"><div class="thead"><b>${esc(t.niche_label)}</b> ${status}
           <span class="tag ${t.intact ? "tag-measured" : "tag-low"}" title="Card hash ${esc(t.card_hash)}">${t.intact ? "locked ✓" : "edited!"}</span></div>
-        <div class="small">${esc(t.hypothesis)}</div>
-        <div class="muted small">pass if ≥ ${t.threshold} ${esc(t.metric)} by ${esc(t.deadline)}${minSTxt}${puTxt}${t.result_value != null ? ` · got <b>${t.result_value}</b>` : ""}
+        <div class="small">${esc(t.hypothesis)}</div>${shipTxt}
+        <div class="muted small">pass if ≥ ${t.threshold} ${esc(t.metric)} by ${esc(t.deadline)}${minSTxt}${puTxt}${hrsTxt}${t.result_value != null ? ` · got <b>${t.result_value}</b>` : ""}
           ${post ? ` · odds ${odds(post.prior)} → <b>${odds(post.posterior)}</b>` : ""}</div>${act}${piv}</li>`;
     };
     $("#tests-body").innerHTML = head + (s.tests.length ? `<ul class="tests">${s.tests.map(row).join("")}</ul>`
@@ -324,8 +379,10 @@
       if (v === "") return;
       const se = $(`[data-samp="${id}"]`);
       const sr = se && se.value !== "" ? parseFloat(se.value) : null;
+      const he = $(`[data-hrs="${id}"]`);
+      const ah = he && he.value !== "" ? parseFloat(he.value) : null;
       const r = await fetch(`/api/tests/${id}/result`, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ value: parseFloat(v), sample_reached: sr, notes: $(`[data-notes="${id}"]`).value || null }) });
+        body: JSON.stringify({ value: parseFloat(v), sample_reached: sr, actual_hours: ah, notes: $(`[data-notes="${id}"]`).value || null }) });
       if (!r.ok) alert((await r.json()).detail);
       openTests();
     }));

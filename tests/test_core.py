@@ -320,7 +320,7 @@ def test_tests_api_round_trip(tmp_db):
     body = {k: d[k] for k in ("theory", "hypothesis", "metric", "threshold", "deadline")}
     t = cl.post("/api/tests", json={"run_id": "r1", "niche_label": "forms · contact", **body}).json()
     assert t["p_engine"] == 0.04                      # prior comes from the stored run, not the client
-    r = cl.post(f"/api/tests/{t['id']}/result", json={"value": 5}).json()
+    r = cl.post(f"/api/tests/{t['id']}/result", json={"value": d["threshold"] + 2}).json()
     assert r["status"] == "pass" and r["niche_posterior"]["posterior"] > 0.04
     assert cl.post(f"/api/tests/{t['id']}/result", json={"value": 0}).status_code == 409
     assert cl.post(f"/api/tests/{t['id']}/traction", json={"reached": True}).status_code == 200
@@ -586,3 +586,99 @@ def test_inconclusive_test_contract_and_personal_brier(tmp_db):
     with store.conn() as c:
         c.execute("UPDATE tests SET min_sample=10 WHERE id=?", (tid,))
     assert not store.get_test(tid)["intact"]
+
+
+# ---------------------------------------------------------------------------
+# v5.2: Selected QuantScope upgrades (Rules 6, 12, 14, 18, 19, 26, 29, 30, 31, 35)
+# ---------------------------------------------------------------------------
+def test_vendor_reply_rate_spread_and_google_spreadsheets_workaround():
+    from app import reviews
+    n = Niche(0, "capacity", ["capacity"], [wp("p1", 10_000, 3.5, 20, 10)])
+    metrics.measure(n, "wordpress")
+    revs = {"p1": [
+        {"rating": 1, "title": "1★", "body": "We surrendered and are now using Google Spreadsheets instead because it is full of bugs.", "responded": False},
+        {"rating": 1, "title": "1★", "body": "Crashes when saving worklogs every single week.", "responded": False},
+        {"rating": 2, "title": "2★", "body": "Slow and missing sprint capacity export.", "responded": False},
+        {"rating": 2, "title": "2★", "body": "Support never answers tickets about broken plans.", "responded": False},
+        {"rating": 3, "title": "3★", "body": "Too confusing and bloated interface for small teams.", "responded": True},
+        {"rating": 5, "title": "5★", "body": "Works fine for us.", "responded": False},
+    ]}
+    out = reviews.mine(n, revs)
+    assert out["vendor_response_rate"] == pytest.approx(0.2)
+    assert out["low_star_share"] == pytest.approx(4 / 6, abs=0.01)
+    assert out["rating_spread"] > 1.0
+    assert out["workarounds"]["count"] == 1
+    assert any("Inattentive incumbents" in g for g in reviews.structural_gaps(n, "atlassian"))
+
+
+def test_switching_cost_generalist_and_per_usage_diagnostics():
+    # High switching cost + generalist enterprise suite + abandoned share
+    ls = [
+        Listing("atlassian", f"k{i}", f"Enterprise PPM Suite Backup Migration {i}",
+                f"enterprise ppm suite backup migration {i}", "u", f"v{i}",
+                5000 if i == 0 else (1500 if i == 1 else 500), 3.5, 20, last_updated=NOW - timedelta(days=500 if i == 1 else 20))
+        for i in range(4)
+    ]
+    n = Niche(0, "backup · migration · ppm", ["backup", "migration", "ppm"], ls)
+    metrics.measure(n, "atlassian")
+    metrics.apply_gates(n, "atlassian")
+    assert n.metrics["switching_cost"] == "HIGH"
+    assert n.metrics["generalist_share"] >= 0.5
+    assert any("Generalist suites" in f for f in n.flags)
+    assert any("High switching cost" in f for f in n.flags)
+
+    # Apify per-usage-only niche -> flat-rate pricing wedge flag
+    ap_ls = [Listing("apify", f"a{i}", f"Jobs Scraper {i}", f"jobs scraper {i}", "u", f"u{i}", 500, 4.5, 5,
+                     last_updated=NOW - timedelta(days=10),
+                     extra={"categories": ["JOBS"], "pricing": {"model": "PAY_PER_EVENT"}}) for i in range(4)]
+    na = Niche(1, "jobs · scraper", ["jobs"], ap_ls)
+    metrics.measure(na, "apify")
+    metrics.apply_gates(na, "apify")
+    assert na.metrics["switching_cost"] == "LOW"
+    assert na.metrics["per_usage_only"] is True
+    assert any("predictable flat tier" in f for f in na.flags)
+
+
+def test_rule29_positioning_score():
+    from app.pipeline import positioning_score
+    niche = {
+        "label": "capacity · planning · resource",
+        "competitors": [
+            {"title": "Sprint Capacity Planner for Jira"},
+            {"title": "Team Resource Capacity Tracker"},
+            {"title": "Generic Enterprise PPM Portfolio Suite"},
+            {"title": "Generic Enterprise PPM Gantt Manager"},
+        ],
+        "metrics": {"cohort": {"winners": [{"title": "Capacity Planning for Jira"}]}},
+    }
+    good = positioning_score(niche, "Capacity Planner for Jira — Fast Auto-Save Team Sprint Grid")
+    generic = positioning_score(niche, "Generic Enterprise PPM Portfolio Gantt Suite")
+    assert good["distinctiveness"] > generic["distinctiveness"]
+    assert good["sim_top"] > good["sim_typical"]
+
+
+def test_ship_plan_and_hours_locked_in_test_contract(tmp_db):
+    store = tmp_db
+    _run_with(store)
+    card = {"run_id": "r1", "platform": "wordpress", "niche_label": "forms · contact",
+            "niche_keywords": ["contact form"], "p_engine": 0.04, "theory": "t", "hypothesis": "h",
+            "metric": "real installs", "threshold": 15, "deadline": "2026-12-15",
+            "sample_metric": "demo views", "min_sample": 100, "p_user": 0.2,
+            "ship_plan": "Tue 9am — scaffold plugin", "est_hours": 10.0}
+    tid = store.create_test(card)
+    t = store.get_test(tid)
+    assert t["intact"] and t["ship_plan"] == "Tue 9am — scaffold plugin" and t["est_hours"] == 10.0
+    closed = store.close_test(tid, 18, "worked!", sample_reached=150, actual_hours=14.5)
+    assert closed["status"] == "pass" and closed["actual_hours"] == 14.5
+
+
+def test_positioning_api_endpoint(tmp_db):
+    from fastapi.testclient import TestClient
+    from app import main
+    _run_with(tmp_db)
+    client = TestClient(main.app)
+    r = client.post("/api/positioning", json={"run_id": "r1", "niche_label": "forms · contact",
+                                              "draft_text": "Fast Contact Forms Builder for WordPress"})
+    assert r.status_code == 200
+    body = r.json()
+    assert "sim_top" in body and "distinctiveness" in body and "verdict" in body

@@ -227,6 +227,15 @@ table.data tr:hover td { background: var(--paper); }
 .tt-dot { position: absolute; top: 3px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: var(--ink); }
 .tt-dot.up { background: var(--green); }
 .tt-num { font-family: var(--mono); font-size: 12px; text-align: right; }
+.blind .rank, .blind .ev, .blind .stability, .blind .tn-tag, .blind #ranked-panel { display: none !important; }
+.blind-bar { display: flex; gap: 6px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.blind-btn { border: 1px solid var(--rule); background: var(--paper); color: var(--ink-2); border-radius: 6px; padding: 3px 9px; font: 12px var(--mono); cursor: pointer; }
+.blind-btn.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+.pos-box { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); }
+.pos-row { display: flex; gap: 8px; margin-top: 6px; }
+.pos-row input { flex: 1; font: 13px var(--sans); padding: 7px 10px; border: 1px solid var(--rule); border-radius: 8px; background: #fff; color: var(--ink); }
+.pos-out { margin-top: 8px; font-size: 12.5px; color: var(--ink-2); }
+.warn-inline { color: #9a5b00; font-size: 12.5px; margin: 0; }
 
 @media (max-width: 860px) {
   .metrics { grid-template-columns: repeat(2, 1fr); }

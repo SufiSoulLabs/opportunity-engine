@@ -64,13 +64,51 @@ def _playbook(n: Niche, platform: str) -> dict:
                 for w in winners[:3]]
     test, kill = config.KILL_SWITCH[platform]
     if_pass = [
-        "Ship v1 scoped to the wedge only; no feature parity with the leader.",
-        "Copy the distribution moves of the recent winners listed above (naming, keywords, pricing).",
-        "Instrument activation + retention from day 1; log the result with Passed/Killed.",
-        "Re-run in 30 days: confirm momentum held and no new quality entrant appeared.",
+        "Ship v1 scoped to the wedge only (specialist over generalist); include a frictionless free tier or trial (Rule 27).",
+        "Copy the distribution moves of the recent winners listed above (naming, keywords, predictable flat pricing).",
+        "Reply to every user review within 24h (Hassan et al. 2018: developer replies make a rating upgrade ~6× more likely).",
+        "Instrument real activation + repeat usage from day 1; log actual build hours and verdict in My tests.",
     ]
     return {"wedge": wedge, "thesis": thesis, "template": template, "test": test, "kill": kill,
             "if_pass_next_30d": if_pass}
+
+
+def positioning_score(niche: dict, draft_text: str) -> dict:
+    """Rule 29 (SMJ 2019 Optimal Distinctiveness): aim HIGH similarity to top performers,
+    LOW similarity to typical/common listings in the niche."""
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    import numpy as np
+    draft = (draft_text or "").strip()
+    if len(draft) < 5:
+        raise ValueError("Enter a draft title + tagline (at least 5 characters).")
+    comps = niche.get("competitors") or []
+    winners = ((niche.get("metrics") or {}).get("cohort") or {}).get("winners") or []
+    # Top performers = top 2 incumbents + recent winners; typical = remaining competitors + niche label
+    top_docs = [c["title"] for c in comps[:2]] + [w["title"] for w in winners[:3]]
+    typ_docs = [c["title"] for c in comps[2:]] or [niche.get("label") or ""]
+    if not top_docs:
+        top_docs = [niche.get("label") or ""]
+    corpus = [draft] + top_docs + typ_docs
+    vec = TfidfVectorizer(ngram_range=(1, 2), stop_words="english", token_pattern=r"(?u)\b[a-zA-Z][a-zA-Z0-9\-]+\b")
+    try:
+        X = vec.fit_transform(corpus)
+    except ValueError:
+        return {"sim_top": 0.0, "sim_typical": 0.0, "distinctiveness": 0.0, "verdict": "Too few words to score positioning."}
+    dv = X[0]
+    n_top = len(top_docs)
+    s_top = float(np.mean((dv @ X[1:1 + n_top].T).toarray())) if n_top else 0.0
+    s_typ = float(np.mean((dv @ X[1 + n_top:].T).toarray())) if len(typ_docs) else 0.0
+    diff = s_top - s_typ
+    if s_top >= 0.15 and diff >= 0.05:
+        verdict = "Strong optimal distinctiveness: echoes top performers while standing apart from typical listings."
+    elif s_top < 0.08:
+        verdict = "Too distant from category leaders — buyers searching the niche's core terms may miss it."
+    elif s_typ >= s_top:
+        verdict = "Blends into the crowded middle — sharpen your wedge words so you sound distinct from look-alikes."
+    else:
+        verdict = "Moderate fit — keep core winner keywords, then add one concrete differentiator (e.g. auto-save, zero-bloat)."
+    return {"sim_top": round(s_top, 3), "sim_typical": round(s_typ, 3),
+            "distinctiveness": round(diff, 3), "verdict": verdict}
 
 
 def _apply_loose_flags(ns: list[Niche]) -> None:

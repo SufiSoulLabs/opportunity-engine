@@ -109,12 +109,21 @@ class TestReq(BaseModel):
     sample_metric: Optional[str] = None
     min_sample: Optional[float] = None
     p_user: Optional[float] = None
+    ship_plan: Optional[str] = None
+    est_hours: Optional[float] = None
 
 
 class ResultReq(BaseModel):
     value: float
     notes: Optional[str] = None
     sample_reached: Optional[float] = None
+    actual_hours: Optional[float] = None
+
+
+class PositioningReq(BaseModel):
+    run_id: str
+    niche_label: str
+    draft_text: str
 
 
 class TractionReq(BaseModel):
@@ -129,6 +138,16 @@ def _niche_from_run(run_id: str, label: str) -> tuple[dict, dict]:
         if n["label"] == label:
             return run, n
     raise HTTPException(404, "niche not in this run's ranking")
+
+
+@app.post("/api/positioning")
+async def positioning(req: PositioningReq):
+    from .pipeline import positioning_score
+    _, n = _niche_from_run(req.run_id, req.niche_label)
+    try:
+        return positioning_score(n, req.draft_text)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/tests")
@@ -156,7 +175,7 @@ async def create_test(t: TestReq):
 @app.post("/api/tests/{tid}/result")
 async def test_result(tid: int, r: ResultReq):
     try:
-        store.close_test(tid, r.value, r.notes, r.sample_reached)
+        store.close_test(tid, r.value, r.notes, r.sample_reached, r.actual_hours)
     except KeyError:
         raise HTTPException(404, "unknown test")
     except ValueError as e:

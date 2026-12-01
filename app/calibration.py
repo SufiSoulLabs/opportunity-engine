@@ -101,6 +101,8 @@ def default_card(platform: str, niche: dict) -> dict:
             "metric": metric, "threshold": thr,
             "sample_metric": s_metric, "min_sample": min_s,
             "p_user": round(float(p_eng), 3) if p_eng is not None else None,
+            "ship_plan": "Tomorrow 9:00 AM — scaffold the minimal MVP and publish the first working build.",
+            "est_hours": 12.0,
             "deadline": (date.today() + timedelta(days=config.TEST_DAYS)).isoformat()}
 
 

@@ -150,6 +150,20 @@ def measure(niche: Niche, platform: str) -> dict:
     clone_d = _clone_density(L)
     hay = _niche_text(niche)
     host_terms = [t for t in config.HOST_ABSORPTION_TERMS.get(platform, []) if _has_word(hay, t)]
+    # Rule 30 (switching cost assumption/diagnostic): Apify scrapers default LOW unless flagged HIGH
+    sw_hi = [t for t in config.SWITCHING_COST_TERMS["HIGH"] if _has_word(hay, t)]
+    sw_lo = [t for t in config.SWITCHING_COST_TERMS["LOW"] if _has_word(hay, t)]
+    if sw_hi and not sw_lo:
+        sw_cost, sw_terms = "HIGH", sw_hi[:3]
+    elif sw_lo or platform == "apify":
+        sw_cost, sw_terms = "LOW", sw_lo[:3]
+    else:
+        sw_cost, sw_terms = "MEDIUM", []
+    # Rules 26 & 31: generalist all-in-one suites among top-3 leaders -> specialist wedge
+    top3_ls = top10[:3]
+    gen_d = sum(l.demand for l in top3_ls
+                if any(_has_word(f"{l.title} {l.text[:250]}".lower(), t) for t in config.GENERALIST_SUITE_TERMS))
+    gen_share = gen_d / max(sum(l.demand for l in top3_ls), 1.0) if top3_ls else 0.0
 
     m: dict = {
         "listings": len(L),
@@ -162,6 +176,9 @@ def measure(niche: Niche, platform: str) -> dict:
         "page1_newcomer_share_12m": round(p1_12, 3) if p1_12 is not None else None,
         "page1_newcomer_share_24m": round(p1_24, 3) if p1_24 is not None else None,
         "host_absorption_terms": host_terms,
+        "switching_cost": sw_cost,
+        "switching_cost_terms": sw_terms,
+        "generalist_share": round(gen_share, 3),
         "effective_competitors": 1.0 / hhi if hhi > 0 else len(L),
         "quality_count": len(quality),
         "quality_demand_share": dshare(lambda l: l.status == "quality"),
@@ -207,6 +224,11 @@ def measure(niche: Niche, platform: str) -> dict:
         ppk = [p for p in ppk if p]
         m["median_usd_per_1k"] = median(ppk) if ppk else None
         m["paid_share"] = dshare(lambda l: l.extra.get("pricing", {}).get("model", "FREE") != "FREE")
+        if platform == "apify":
+            paid_m = [l.extra.get("pricing", {}).get("model", "FREE") for l in L
+                      if l.extra.get("pricing", {}).get("model", "FREE") != "FREE"]
+            per_use = sum(1 for pm in paid_m if pm in ("PAY_PER_EVENT", "PRICE_PER_DATASET_ITEM"))
+            m["per_usage_only"] = bool(len(paid_m) >= 3 and (per_use / len(paid_m)) >= 0.80)
 
     level, words = platform_risk(niche, platform)
     m["platform_risk"] = level
@@ -295,6 +317,12 @@ def apply_gates(niche: Niche, platform: str) -> list[str]:
         flags.append(f"High clone density: {m['clone_density']:.0%} look-alike titles across publishers — commodity pricing risk")
     if m.get("host_absorption_terms"):
         flags.append(f"Host absorption risk: tied to {', '.join(m['host_absorption_terms'][:3])}, which can absorb add-on features")
+    if (m.get("generalist_share") or 0.0) >= 0.50:
+        flags.append(f"Generalist suites hold {m['generalist_share']:.0%} of top-3 demand — enter as a sharp single-job specialist, not feature-parity")
+    if m.get("switching_cost") == "HIGH" and m["abandoned_share"] >= 0.10:
+        flags.append("High switching cost (est.) — abandoned incumbents are sticky unless you ship a 1-click importer")
+    if m.get("per_usage_only"):
+        flags.append("Paid incumbents charge per-event/result only — a predictable flat tier may be a pricing wedge")
     if saturated:
         flags.append(f"Crowded: {m['quality_count']} quality incumbents hold {1 - m['underserved_share']:.0%} of demand "
                      "(flag only — v4 time machine showed crowded areas still allow sub-niche newcomers)")

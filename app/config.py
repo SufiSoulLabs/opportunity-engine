@@ -197,25 +197,25 @@ TOP_K_STABILITY = 3
 # --------------------------------------------------------------------------
 # Validation tests (pre-registered kill criteria)
 # --------------------------------------------------------------------------
-KILL_SWITCH = {   # ZERO CASH: every step uses free tools and free channels only (no ads, no paid tools)
-    "wordpress": ("Free landing page (GitHub Pages) + free waitlist form targeting the #1 complaint; get "
-                  "~300 visitors only from free channels: the incumbents' support forums, Reddit/communities, "
-                  "and posts on the niche's search terms. No ads.",
-                  "Kill if < 5% waitlist conversion or < 3 pre-orders in 14 days."),
+KILL_SWITCH = {   # ZERO CASH + BEHAVIORAL (Rule 6: count real installs/usage, not waitlists alone)
+    "wordpress": ("Ship a minimal free MVP plugin (1–2 days with AI) targeting the #1 complaint on wordpress.org "
+                  "or via a direct GitHub download + live demo; share only in free channels (incumbent support "
+                  "forums, Reddit/communities). No ads.",
+                  "Kill if < 15 real installs or < 3 active repeat users within 14 days of launch."),
     "apify": ("Publish an MVP Actor fixing the #1 gap from a free Apify account (Apify has no review queue); "
               "announce it only in free places (Apify Discord/forum, Reddit, GitHub README).",
               "Kill if < 20 unique users or < 3 repeat users in 14 days."),
-    "atlassian": ("Build a free Runs-on-Atlassian Forge MVP ($0 hosting, works with Gmail) fixing the #1 review "
-                  "complaint; while Atlassian reviews (10-15 business days), post a free demo + GitHub Pages "
-                  "waitlist in Atlassian Community and r/jira or r/confluence. Flip to Paid only after real teams adopt it.",
-                  "Kill if < 5 company waitlist sign-ups in 14 days (or < 15 free installs in first 30 days live)."),
+    "atlassian": ("Build a 1–2 day free Runs-on-Atlassian Forge MVP ($0 hosting, works with Gmail/PAN) fixing the #1 "
+                  "complaint; share a direct Forge install link + 2-min demo video in Atlassian Community and r/jira "
+                  "or r/confluence while Marketplace review runs (10–15 business days). Flip to Paid after real teams use it.",
+                  "Kill if < 5 real company installs / active trials in 14 days live (or < 15 free installs in 30 days)."),
 }
 # Scientific test loop (Camuffo et al. 2020 Mgmt Sci; 2024 SMJ: RCTs, 875 startups).
 # Each test is a pre-registered card: theory -> hypothesis -> metric -> threshold -> deadline,
 # locked when started. Pass/kill is decided by the pre-registered threshold, never by mood.
-KILL_METRIC = {"wordpress": ("pre-orders (or paid waitlist sign-ups) in 14 days", 3),
-               "apify": ("unique users in 14 days", 20),
-               "atlassian": ("company waitlist sign-ups in 14 days", 5)}
+KILL_METRIC = {"wordpress": ("real installs or active trials in 14 days", 15),
+               "apify": ("unique active users in 14 days", 20),
+               "atlassian": ("real company installs or active trials in 14 days", 5)}
 TEST_DAYS = 14
 # Bayes: how informative is a 14-day pass about eventual traction? ASSUMPTIONS until you have
 # >= CALIBRATION_MIN_FOLLOWUPS tests with a 6-12-month traction follow-up; then they're refit
@@ -280,7 +280,21 @@ HOST_ABSORPTION_TERMS = {            # Phase 2.8: host plugin/platform feature a
 }
 CALIBRATION_MIN_GAIN = 0.005         # Phase 3.5: Brier AND Log-Loss must beat naive by >= this to claim "Calibrated"
 TEST_MIN_SAMPLE = {                  # Phase 5.3: pre-registered minimum sample -> below this = "inconclusive"
-    "wordpress": ("targeted waitlist visitors", 150),
+    "wordpress": ("targeted demo/download views", 150),
     "apify": ("store page views or community clicks", 50),
     "atlassian": ("targeted demo views or community replies", 50),
 }
+
+# --------------------------------------------------------------------------
+# v5.2: Selected QuantScope diagnostics (Rules 6, 26, 30, 31, 35)
+# --------------------------------------------------------------------------
+SWITCHING_COST_TERMS = {             # Rule 30 (ASSUMPTION/DIAGNOSTIC): sticky data/workflows vs plug-and-play
+    "HIGH": ["migration", "backup", "restore", "crm", "erp", "test management", "repository", "database",
+             "audit", "compliance", "sso", "saml", "ldap", "accounting", "lms", "membership", "ecommerce"],
+    "LOW": ["gadget", "chart", "charts", "export", "exporter", "pdf", "csv", "poker", "estimation",
+            "timer", "calculator", "scraper", "extractor", "crawler", "qrcode", "markdown", "table", "badge"],
+}
+GENERALIST_SUITE_TERMS = (           # Rules 26 & 31: all-in-one suites create room for sharp single-job specialists
+    "all-in-one", "all in one", "suite", "ppm", "enterprise", "platform", "bundle", "complete", "ultimate",
+)
+INTENT_ONLY_WORDS = ("waitlist", "upvote", "upvotes", "survey", "likes", "interest")
