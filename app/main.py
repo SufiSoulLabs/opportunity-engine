@@ -111,6 +111,7 @@ class TestReq(BaseModel):
     p_user: Optional[float] = None
     ship_plan: Optional[str] = None
     est_hours: Optional[float] = None
+    premortem: Optional[str] = None
 
 
 class ResultReq(BaseModel):
@@ -118,6 +119,19 @@ class ResultReq(BaseModel):
     notes: Optional[str] = None
     sample_reached: Optional[float] = None
     actual_hours: Optional[float] = None
+    failure_cause: Optional[str] = None
+
+
+class BlindScoreReq(BaseModel):
+    niche_label: str
+    score: int
+
+
+class PowerReq(BaseModel):
+    p_prior: float
+    if_works_mrr: float = 0.0
+    threshold: float
+    min_sample: Optional[float] = None
 
 
 class PositioningReq(BaseModel):
@@ -149,6 +163,32 @@ def _niche_from_run(run_id: str, label: str) -> tuple[dict, dict]:
         if n["label"] == label:
             return run, n
     raise HTTPException(404, "niche not in this run's ranking")
+
+
+@app.get("/api/runs/{run_id}/blind")
+async def get_blind(run_id: str):
+    run = store.get_run(run_id)
+    if not run:
+        raise HTTPException(404, "unknown run")
+    scores = store.get_blind_scores(run_id)
+    return {"scores": scores, "blend": calibration.blattberg_hoch_blend(run.get("ranked", []), scores)}
+
+
+@app.post("/api/runs/{run_id}/blind")
+async def save_blind(run_id: str, req: BlindScoreReq):
+    run = store.get_run(run_id)
+    if not run:
+        raise HTTPException(404, "unknown run")
+    try:
+        scores = store.set_blind_score(run_id, req.niche_label, req.score)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"scores": scores, "blend": calibration.blattberg_hoch_blend(run.get("ranked", []), scores)}
+
+
+@app.post("/api/tests/power")
+async def test_power(req: PowerReq):
+    return calibration.test_power_evsi(req.p_prior, req.if_works_mrr, req.threshold, req.min_sample)
 
 
 @app.post("/api/positioning")
@@ -186,6 +226,7 @@ async def tests(platform: Optional[str] = None):
 async def test_draft(run_id: str, label: str, theory: Optional[str] = None, hypothesis: Optional[str] = None):
     run, n = _niche_from_run(run_id, label)
     draft = {**calibration.default_card(run["platform"], n), "p_engine": n["ev"]["odds_p50"],
+             "if_works_mrr": n["ev"].get("if_works_mrr_p50", 0.0),
              "platform": run["platform"], "niche_label": label}
     if theory and theory.strip():
         draft["theory"] = theory.strip()
@@ -207,7 +248,7 @@ async def create_test(t: TestReq):
 @app.post("/api/tests/{tid}/result")
 async def test_result(tid: int, r: ResultReq):
     try:
-        store.close_test(tid, r.value, r.notes, r.sample_reached, r.actual_hours)
+        store.close_test(tid, r.value, r.notes, r.sample_reached, r.actual_hours, r.failure_cause)
     except KeyError:
         raise HTTPException(404, "unknown test")
     except ValueError as e:

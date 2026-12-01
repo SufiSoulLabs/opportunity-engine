@@ -281,6 +281,29 @@ def measure(niche: Niche, platform: str) -> dict:
     m["buildability"] = b_tier
     m["buildability_reason"] = b_reason
 
+    # v5.6: Late-Mover Contestability (arXiv:2608.23771v1 — late movers beat early movers in 88% of contestable B2B categories)
+    dated_ls = sorted([l for l in L if l.added is not None], key=lambda l: l.added)
+    if len(dated_ls) >= 6:
+        half = len(dated_ls) // 2
+        newer_share = sum(l.demand for l in dated_ls[half:]) / max(sum(l.demand for l in dated_ls), 1.0)
+        q = max(2, len(dated_ls) // 4)
+        q1_r = [l.rating for l in dated_ls[:q] if l.rating is not None and l.num_ratings > 0]
+        q4_r = [l.rating for l in dated_ls[-q:] if l.rating is not None and l.num_ratings > 0]
+        r_diff = round((sum(q4_r) / len(q4_r)) - (sum(q1_r) / len(q1_r)), 2) if (q1_r and q4_r) else None
+        if newer_share >= 0.20 or (r_diff is not None and r_diff >= 0.30 and newer_share >= 0.08):
+            cont = "CONTESTABLE"
+        elif newer_share < 0.05 and (r_diff is None or r_diff <= 0.0):
+            cont = "ENTRENCHED"
+        else:
+            cont = "MIXED"
+        m["contestability"] = cont
+        m["late_mover_demand_share"] = round(newer_share, 3)
+        m["late_mover_rating_diff"] = r_diff
+    else:
+        m["contestability"] = None
+        m["late_mover_demand_share"] = None
+        m["late_mover_rating_diff"] = None
+
     level, words = platform_risk(niche, platform)
     m["platform_risk"] = level
     m["platform_risk_terms"] = words

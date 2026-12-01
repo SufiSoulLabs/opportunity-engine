@@ -236,6 +236,10 @@ def structural_gaps(niche: Niche, platform: str) -> list[str]:
         g.append(f"{un['low_star_share']:.0%} of recent reviews are 1–2★ (rating spread {un.get('rating_spread') or 0:.2f}★)")
     if m["quality_count"] == 0:
         g.append("No listing meets the quality bar")
+    if m.get("contestability") == "CONTESTABLE" and m.get("late_mover_demand_share") is not None:
+        rd = m.get("late_mover_rating_diff")
+        rd_txt = f" (newest quartile out-rating veterans by {rd:+.2f}★)" if (rd is not None and rd > 0.1) else ""
+        g.append(f"Contestable market: newer half of apps already hold {m['late_mover_demand_share']:.0%} of demand{rd_txt}")
     if m.get("new_entrant_share", 0) >= 0.2:
         g.append(f"New entrants already hold {m['new_entrant_share']:.0%} of demand (niche is open)")
     return g

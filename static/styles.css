@@ -264,6 +264,11 @@ table.data tr:hover td { background: var(--paper); }
 .qa-form input { flex: 1 1 260px; }
 .qa-primary { background: var(--paper); border: 1px solid var(--rule); border-radius: 11px; padding: 14px 16px; margin-bottom: 14px; }
 .dialog table.data td.wrap { min-width: 180px; }
+.blend-box { background: var(--card); border: 1px solid var(--rule); border-radius: var(--radius); padding: 16px 20px; margin-bottom: 22px; box-shadow: var(--shadow); }
+.blend-box h3 { margin-bottom: 8px; }
+.power-box { background: var(--paper); border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; color: var(--ink-2); }
+.next-act { background: var(--paper); border-left: 3px solid var(--green); padding: 6px 10px; border-radius: 0 6px 6px 0; font-size: 12.5px; color: var(--ink-2); margin-top: 4px; }
+.tact select { font: 13px var(--sans); border: 1px solid var(--rule); border-radius: 8px; padding: 7px 9px; background: var(--paper); color: var(--ink); }
 
 @media (max-width: 860px) {
   .dd-wedges { grid-template-columns: 1fr; }

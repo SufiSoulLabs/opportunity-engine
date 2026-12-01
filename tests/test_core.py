@@ -963,3 +963,108 @@ def test_pricing_corridor_and_free_top5_share():
     n.metrics["price_max_25u"] = 180.0
     assert n.metrics["free_top5_share"] == 0.0
     assert any("High price floor" in g for g in reviews.structural_gaps(n, "atlassian"))
+
+
+# ---------------------------------------------------------------------------
+# v5.6: Blattberg-Hoch 50/50 blend, EVSI/power, contestability, pre-mortem & attribution
+# ---------------------------------------------------------------------------
+def test_blattberg_hoch_blend_and_disagreement_detection():
+    from app import calibration
+    ranked = [
+        {"label": "n1", "ev": {"rank": 1}, "metrics": {"lane": "safe_entry"}},
+        {"label": "n2", "ev": {"rank": 2}, "metrics": {"lane": "safe_entry"}},
+        {"label": "n3", "ev": {"rank": 3}, "metrics": {"lane": "safe_entry"}},
+        {"label": "n4", "ev": {"rank": 4}, "metrics": {"lane": "caution"}},
+        {"label": "n5", "ev": {"rank": 5}, "metrics": {"lane": "caution"}},
+    ]
+    # Human strongly disagrees on #1 (rates 1/5) and loves #5 (rates 5/5) while aligning on #2 (5/5)
+    out = calibration.blattberg_hoch_blend(ranked, {"n1": 1, "n2": 5, "n5": 5})
+    assert out["items"][0]["label"] == "n2"  # top blended (high model + high human)
+    dis_labels = {d["label"] for d in out["disagreements"]}
+    assert "n1" in dis_labels and "n5" in dis_labels
+
+
+def test_power_evsi_separates_strong_from_underpowered_tests():
+    from app import calibration
+    strong = calibration.test_power_evsi(0.05, 4000.0, threshold=5, min_sample=60)
+    assert strong["verdict"] == "STRONG TEST"
+    assert strong["power"] >= 0.65 and strong["false_positive"] <= 0.15
+    assert strong["post_if_pass"] > 0.25 and strong["post_if_kill"] < 0.03
+    assert strong["evsi_mrr"] > 0
+
+    weak = calibration.test_power_evsi(0.05, 4000.0, threshold=3, min_sample=8)
+    assert weak["verdict"] in ("WEAK / NOISY", "MODERATE")
+    assert weak["power"] < strong["power"]
+
+
+def test_late_mover_contestability_metric():
+    from app import reviews
+    # Contestable: newer half holds 70% of demand and higher ratings than aging veterans
+    ls_c = [
+        Listing("atlassian", f"old{i}", f"Old {i}", f"tool {i}", "u", f"v{i}", 300, 3.4, 20,
+                last_updated=NOW - timedelta(days=30), added=NOW - timedelta(days=1500 + i * 50))
+        for i in range(4)
+    ] + [
+        Listing("atlassian", f"new{i}", f"New {i}", f"tool {i}", "u", f"vn{i}", 800, 4.7, 20,
+                last_updated=NOW - timedelta(days=10), added=NOW - timedelta(days=200 + i * 30))
+        for i in range(4)
+    ]
+    nc = Niche(0, "contest", ["contest"], ls_c)
+    metrics.measure(nc, "atlassian")
+    assert nc.metrics["contestability"] == "CONTESTABLE"
+    assert nc.metrics["late_mover_rating_diff"] > 1.0
+    assert any("Contestable market" in g for g in reviews.structural_gaps(nc, "atlassian"))
+
+    # Entrenched: veterans hold 99% of demand and higher ratings
+    ls_e = [
+        Listing("atlassian", f"eo{i}", f"Vet {i}", f"tool {i}", "u", f"v{i}", 5000, 4.8, 100,
+                last_updated=NOW - timedelta(days=10), added=NOW - timedelta(days=1600 + i * 30))
+        for i in range(4)
+    ] + [
+        Listing("atlassian", f"en{i}", f"Kid {i}", f"tool {i}", "u", f"vn{i}", 20, 3.9, 5,
+                last_updated=NOW - timedelta(days=10), added=NOW - timedelta(days=150 + i * 20))
+        for i in range(4)
+    ]
+    ne = Niche(1, "entrenched", ["entrenched"], ls_e)
+    metrics.measure(ne, "atlassian")
+    assert ne.metrics["contestability"] == "ENTRENCHED"
+
+
+def test_premortem_locked_and_failure_cause_attribution_preserves_old_hash(tmp_db):
+    from app import calibration
+    store = tmp_db
+    _run_with(store)
+    # Pre-v5.6 test (no premortem) must remain intact
+    old_id = store.create_test({"run_id": "r1", "platform": "wordpress", "niche_label": "forms · contact",
+                                "niche_keywords": ["forms"], "p_engine": 0.05, "theory": "t", "hypothesis": "h",
+                                "metric": "installs", "threshold": 5, "deadline": "2026-12-15"})
+    assert store.get_test(old_id)["intact"]
+
+    # v5.6 test with locked premortem + failure_cause attribution on kill
+    new_id = store.create_test({"run_id": "r1", "platform": "wordpress", "niche_label": "forms · contact",
+                                "niche_keywords": ["forms"], "p_engine": 0.05, "theory": "t", "hypothesis": "h",
+                                "metric": "installs", "threshold": 5, "deadline": "2026-12-15",
+                                "premortem": "Admins ignore direct install links without Marketplace badge."})
+    assert store.get_test(new_id)["intact"]
+    closed = store.close_test(new_id, 1, "low clicks", failure_cause="distribution")
+    assert closed["status"] == "kill" and closed["failure_cause"] == "distribution"
+    s = calibration.summary("wordpress")
+    row = next(t for t in s["tests"] if t["id"] == new_id)
+    assert "Distribution miss" in (row["next_action"] or "")
+    # Tampering with locked premortem breaks hash integrity
+    with store.conn() as c:
+        c.execute("UPDATE tests SET premortem='edited' WHERE id=?", (new_id,))
+    assert not store.get_test(new_id)["intact"]
+
+
+def test_v56_api_endpoints_blind_and_power(tmp_db):
+    from fastapi.testclient import TestClient
+    from app import main
+    _run_with(tmp_db)
+    client = TestClient(main.app)
+    r1 = client.post("/api/runs/r1/blind", json={"niche_label": "forms · contact", "score": 5})
+    assert r1.status_code == 200 and r1.json()["scores"]["forms · contact"] == 5
+    r2 = client.get("/api/runs/r1/blind")
+    assert r2.status_code == 200 and r2.json()["scores"]["forms · contact"] == 5
+    r3 = client.post("/api/tests/power", json={"p_prior": 0.05, "if_works_mrr": 4000, "threshold": 5, "min_sample": 60})
+    assert r3.status_code == 200 and r3.json()["verdict"] == "STRONG TEST"

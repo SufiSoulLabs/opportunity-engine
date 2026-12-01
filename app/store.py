@@ -46,6 +46,8 @@ _TEST_MIGRATIONS = (
     ("ship_plan", "TEXT"),
     ("est_hours", "REAL"),
     ("actual_hours", "REAL"),
+    ("premortem", "TEXT"),
+    ("failure_cause", "TEXT"),
 )
 
 
@@ -199,10 +201,11 @@ TEST_COLS = ("id", "created_ts", "run_id", "platform", "niche_label", "niche_key
              "theory", "hypothesis", "metric", "threshold", "deadline", "card_hash", "status",
              "result_value", "result_notes", "closed_ts", "traction", "traction_ts",
              "sample_metric", "min_sample", "p_user", "sample_reached",
-             "ship_plan", "est_hours", "actual_hours")
+             "ship_plan", "est_hours", "actual_hours", "premortem", "failure_cause")
 _LOCKED = ("niche_label", "p_engine", "theory", "hypothesis", "metric", "threshold", "deadline")
 _LOCKED_V51 = ("sample_metric", "min_sample", "p_user")
 _LOCKED_V52 = ("ship_plan", "est_hours")
+_LOCKED_V56 = ("premortem",)
 
 
 def card_hash(t: dict) -> str:
@@ -213,6 +216,9 @@ def card_hash(t: dict) -> str:
             d[k] = t.get(k)
     if any(t.get(k) is not None for k in _LOCKED_V52):
         for k in _LOCKED_V52:
+            d[k] = t.get(k)
+    if any(t.get(k) is not None for k in _LOCKED_V56):
+        for k in _LOCKED_V56:
             d[k] = t.get(k)
     for k in ("p_engine", "threshold", "created_ts", "min_sample", "p_user", "est_hours"):
         if k in d and d[k] is not None:
@@ -227,13 +233,13 @@ def create_test(t: dict) -> int:
     with conn() as c:
         cur = c.execute(
             "INSERT INTO tests (created_ts, run_id, platform, niche_label, niche_keywords, p_engine, theory, "
-            "hypothesis, metric, threshold, deadline, card_hash, sample_metric, min_sample, p_user, ship_plan, est_hours) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "hypothesis, metric, threshold, deadline, card_hash, sample_metric, min_sample, p_user, ship_plan, "
+            "est_hours, premortem) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (t["created_ts"], t.get("run_id"), t["platform"], t["niche_label"],
              json.dumps(t.get("niche_keywords") or []), t["p_engine"], t["theory"], t["hypothesis"],
              t["metric"], t["threshold"], t["deadline"], t["card_hash"],
              t.get("sample_metric"), t.get("min_sample"), t.get("p_user"),
-             t.get("ship_plan"), t.get("est_hours")))
+             t.get("ship_plan"), t.get("est_hours"), t.get("premortem")))
         return cur.lastrowid
 
 
@@ -257,7 +263,8 @@ def get_test(tid: int) -> dict | None:
 
 
 def close_test(tid: int, value: float, notes: str | None,
-               sample_reached: float | None = None, actual_hours: float | None = None) -> dict:
+               sample_reached: float | None = None, actual_hours: float | None = None,
+               failure_cause: str | None = None) -> dict:
     """Verdict comes from the PRE-REGISTERED threshold & minimum sample, not from the operator.
 
     Phase 5.3: If a minimum qualified sample was locked and not reached, verdict is 'inconclusive'
@@ -272,10 +279,36 @@ def close_test(tid: int, value: float, notes: str | None,
         status = "inconclusive"
     else:
         status = "pass" if value >= t["threshold"] else "kill"
+    cause = failure_cause.strip().lower() if (failure_cause and failure_cause.strip()) else None
+    if cause and cause not in ("market", "wedge", "distribution", "execution", "chance"):
+        cause = None
     with conn() as c:
-        c.execute("UPDATE tests SET status=?, result_value=?, result_notes=?, sample_reached=?, actual_hours=?, closed_ts=? WHERE id=?",
-                  (status, value, notes, sample_reached, actual_hours, time.time(), tid))
+        c.execute(
+            "UPDATE tests SET status=?, result_value=?, result_notes=?, sample_reached=?, actual_hours=?, "
+            "failure_cause=?, closed_ts=? WHERE id=?",
+            (status, value, notes, sample_reached, actual_hours, cause, time.time(), tid))
     return get_test(tid)
+
+
+def get_blind_scores(run_id: str) -> dict[str, int]:
+    """Load persisted independent (blind) 1-5 human scores for a run (Blattberg & Hoch 1990)."""
+    raw = get_actor_meta([f"blind:{run_id}"], ttl_days=3650).get(f"blind:{run_id}")
+    if not raw or not raw[0]:
+        return {}
+    try:
+        data = json.loads(raw[0])
+        return {str(k): int(v) for k, v in data.items() if 1 <= int(v) <= 5}
+    except Exception:
+        return {}
+
+
+def set_blind_score(run_id: str, label: str, score: int) -> dict[str, int]:
+    if not (1 <= int(score) <= 5):
+        raise ValueError("score must be 1..5")
+    cur = get_blind_scores(run_id)
+    cur[str(label)] = int(score)
+    put_actor_meta({f"blind:{run_id}": (json.dumps(cur), None)})
+    return cur
 
 
 def set_traction(tid: int, reached: bool) -> dict:

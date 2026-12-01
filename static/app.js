@@ -98,13 +98,26 @@
         if (tag) tag.textContent = `your blind score: ${saved}/5`;
       }
     });
-    $("#cards").querySelectorAll("[data-blind-score]").forEach((b) => b.addEventListener("click", () => {
+    $("#cards").querySelectorAll("[data-blind-score]").forEach((b) => b.addEventListener("click", async () => {
       const lbl = b.dataset.label, sc = parseInt(b.dataset.blindScore, 10);
       blindScores[lbl] = sc;
       const bar = b.closest(".blind-bar");
       bar.querySelectorAll("[data-blind-score]").forEach((x) => x.classList.toggle("on", parseInt(x.dataset.blindScore, 10) === sc));
       const tag = bar.querySelector(".blind-saved");
-      if (tag) tag.textContent = `your blind score: ${sc}/5`;
+      if (tag) tag.textContent = `your blind score: ${sc}/5 (saved)`;
+      if (current && current.run_id) {
+        try {
+          const r = await fetch(`/api/runs/${encodeURIComponent(current.run_id)}/blind`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ niche_label: lbl, score: sc }),
+          });
+          if (r.ok) {
+            const d = await r.json();
+            blindScores = d.scores || blindScores;
+            renderBlendPanel(d.blend);
+          }
+        } catch (_) {}
+      }
     }));
     $("#cards").querySelectorAll("[data-pos-run]").forEach((b) => b.addEventListener("click", async () => {
       const box = b.closest(".pos-box"), inp = box.querySelector("input"), out = box.querySelector(".pos-out");
@@ -117,12 +130,41 @@
     }));
   }
 
+  let latestBlend = null;
+  function renderBlendPanel(blend) {
+    latestBlend = blend || latestBlend;
+    const el = $("#blend-panel");
+    if (!el) return;
+    if (blindMode || !latestBlend || !latestBlend.items || latestBlend.items.length < 2) {
+      el.classList.add("hidden");
+      return;
+    }
+    const items = latestBlend.items.slice(0, 6);
+    const dis = latestBlend.disagreements || [];
+    el.classList.remove("hidden");
+    el.innerHTML = `
+      <h3>Blattberg–Hoch 50/50 Shortlist <span class="tag tag-high">50% model + 50% your blind rating</span></h3>
+      <p class="muted small" style="margin:0 0 10px">Blattberg &amp; Hoch (<i>Management Science</i> 1990): combining an algorithmic base-rate score 50/50 with independent human judgment beats either alone.</p>
+      <div class="table-wrap"><table class="data"><thead><tr><th>#</th><th>Niche</th><th>Your blind</th><th>Model</th><th>50/50 Blend</th><th>Exception check</th></tr></thead><tbody>` +
+      items.map((it, i) => `<tr>
+        <td class="num">${i + 1}</td>
+        <td><b>${esc(it.label)}</b></td>
+        <td class="num">${it.blind_score}/5 (${Math.round(it.human_pct * 100)}%)</td>
+        <td class="num">#${it.rank} (${Math.round(it.model_pct * 100)}%)</td>
+        <td class="num"><b>${Math.round(it.blend_score * 100)}%</b></td>
+        <td class="wrap">${it.disagreement ? `<span class="tag tag-low">disagreement</span> <span class="small">${esc(it.disagreement)}</span>` : `<span class="muted small">aligned</span>`}</td>
+      </tr>`).join("") + `</tbody></table></div>` +
+      (dis.length ? `<p class="small" style="margin:8px 0 0"><b>${dis.length} model-vs-human exception${dis.length === 1 ? "" : "s"} flagged</b> — inspect before locking a 14-day test.</p>` : "");
+  }
+
   function render(res) {
     current = res;
     blindMode = false;
     blindScores = {};
+    latestBlend = null;
     activeLane = "all";
     $("#results").classList.remove("blind");
+    if ($("#blend-panel")) $("#blend-panel").classList.add("hidden");
     const ln = res.lanes || {};
     const laneBar = res.lanes
       ? `<div class="lane-bar" role="group" aria-label="Filter niches by entry lane">
@@ -152,11 +194,20 @@
       $("#results").classList.toggle("blind", blindMode);
       $("#blind-toggle").classList.toggle("on", blindMode);
       $("#blind-toggle").textContent = blindMode ? "Reveal ranks & EV" : "Blind review";
+      renderBlendPanel();
     });
     $("#summary").querySelectorAll(".lane-pill").forEach((p) =>
       p.addEventListener("click", () => renderCards(res, p.dataset.lane)));
 
     renderCards(res, "all");
+    if (res.run_id) {
+      fetch(`/api/runs/${encodeURIComponent(res.run_id)}/blind`).then((r) => r.ok ? r.json() : null).then((d) => {
+        if (!d || current !== res) return;
+        blindScores = d.scores || {};
+        if (Object.keys(blindScores).length) renderCards(res, activeLane);
+        renderBlendPanel(d.blend);
+      }).catch(() => {});
+    }
 
     $("#ranked-count").textContent = res.ranked.length;
     const laneTag = (l) => l === "safe_entry" ? `<span class="tag tag-high">safe entry</span>` : l === "early_wave" ? `<span class="tag tag-measured">early-wave</span>` : l === "caution" ? `<span class="tag tag-assume">caution</span>` : "";
@@ -272,6 +323,7 @@
     const engSub = res.active_ranker && res.active_ranker !== "engine" && e.engine_rank ? `<span class="stability">engine #${e.engine_rank}</span>` : "";
     const paidSub = m.cohort && m.cohort.paid_entrants != null ? ` · paid ${m.cohort.paid_successes}/${m.cohort.paid_entrants}` : "";
     const p1Sub = m.page1_newcomer_share_24m != null ? ` · Page-1 24m ${pct(m.page1_newcomer_share_24m)}` : "";
+    const contSub = m.contestability ? ` · ${m.contestability.toLowerCase()}` : "";
     const swSub = m.switching_cost ? ` · switching: ${m.switching_cost.toLowerCase()} (est.)` : "";
     const repSub = un.vendor_response_rate != null ? ` · leader replies ${pct(un.vendor_response_rate)}` : "";
     const rankParts = [];
@@ -317,7 +369,7 @@
         <div class="metric"><div class="k">Demand</div><div class="v">${num(m.demand)}</div><div class="s">${esc(unit)}${atlRankSub}</div></div>
         <div class="metric"><div class="k">Displaceable</div><div class="v">${pct(m.underserved_share)}</div><div class="s">${num(m.displaceable_demand)} ${esc(unit.split(" ").pop())}${swSub}</div></div>
         <div class="metric"><div class="k">Momentum</div><div class="v">${mom(m.momentum)}</div>${growth}</div>
-        <div class="metric"><div class="k">Quality incumbents</div><div class="v">${m.quality_count}<span class="muted" style="font-size:14px"> / ${m.listings}</span></div><div class="s">top-3 hold ${pct(m.top3_share)}${p1Sub}</div></div>
+        <div class="metric"><div class="k">Quality incumbents</div><div class="v">${m.quality_count}<span class="muted" style="font-size:14px"> / ${m.listings}</span></div><div class="s">top-3 hold ${pct(m.top3_share)}${p1Sub}${contSub}</div></div>
         <div class="metric"><div class="k">Entrants who won</div><div class="v">${record(m.cohort)}</div><div class="s">${m.cohort && m.cohort.expected != null ? `vs ${m.cohort.expected.toFixed(1)} expected${paidSub}` : "no cohort data"}</div></div>
         <div class="metric"><div class="k">Platform risk</div><div class="v ${m.platform_risk === "LOW" ? "" : m.platform_risk === "HIGH" ? "down" : ""}">${m.platform_risk}</div><div class="s">${esc((m.platform_risk_terms || []).slice(0, 3).join(", ") || "no triggers")}</div></div>
       </div>
@@ -376,6 +428,34 @@
   }
   if ($("#t-metric")) $("#t-metric").addEventListener("input", checkIntentWarn);
 
+  let draftMeta = { p_prior: 0.05, if_works_mrr: 0.0 };
+  let powerTimer = null;
+  async function updateTestPower() {
+    const box = $("#test-power-box");
+    const f = $("#test-form");
+    if (!box || !f) return;
+    const thr = parseFloat(f.elements.threshold && f.elements.threshold.value);
+    const ms = f.elements.min_sample && f.elements.min_sample.value !== "" ? parseFloat(f.elements.min_sample.value) : null;
+    if (isNaN(thr) || thr <= 0) { box.classList.add("hidden"); return; }
+    try {
+      const r = await fetch("/api/tests/power", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ p_prior: draftMeta.p_prior, if_works_mrr: draftMeta.if_works_mrr, threshold: thr, min_sample: ms }),
+      });
+      if (!r.ok) return;
+      const d = await r.json();
+      const cls = d.verdict === "STRONG TEST" ? "tag-high" : d.verdict === "MODERATE" ? "tag-assume" : "tag-low";
+      const stats = d.power != null
+        ? ` · power <b>${Math.round(d.power * 100)}%</b> · false-pos <b>${(d.false_positive * 100).toFixed(1)}%</b> · odds swing <b>${odds(d.post_if_kill)}</b> (kill) ↔ <b>${odds(d.post_if_pass)}</b> (pass)${d.evsi_mrr > 0 ? ` · EVSI <b>$${Math.round(d.evsi_mrr)}/mo</b>` : ""}`
+        : "";
+      box.innerHTML = `<span class="tag ${cls}">${esc(d.verdict)}</span>${stats}<div class="muted small" style="margin-top:4px">${esc(d.note)}</div>`;
+      box.classList.remove("hidden");
+    } catch (_) {}
+  }
+  ["#t-thr", "#t-mins"].forEach((sel) => {
+    if ($(sel)) $(sel).addEventListener("input", () => { clearTimeout(powerTimer); powerTimer = setTimeout(updateTestPower, 180); });
+  });
+
   async function startTest(ev) {
     const btnEl = ev.currentTarget;
     const label = btnEl.dataset.label;
@@ -388,7 +468,8 @@
     const f = $("#test-form");
     $("#test-niche").textContent = label;
     $("#test-odds").textContent = odds(d.p_engine);
-    ["theory", "hypothesis", "metric", "threshold", "deadline", "sample_metric", "min_sample", "ship_plan", "est_hours"].forEach((k) => {
+    draftMeta = { p_prior: d.p_engine || 0.05, if_works_mrr: d.if_works_mrr || 0.0 };
+    ["theory", "hypothesis", "metric", "threshold", "deadline", "sample_metric", "min_sample", "ship_plan", "est_hours", "premortem"].forEach((k) => {
       if (f.elements[k]) f.elements[k].value = d[k] ?? "";
     });
     if (f.elements.p_user_pct) f.elements.p_user_pct.value = d.p_user != null ? Math.round(d.p_user * 100) : "";
@@ -396,6 +477,7 @@
     f.dataset.label = label;
     $("#test-msg").textContent = "";
     $("#test-dialog").showModal();
+    updateTestPower();
   }
 
   $("#test-form").addEventListener("submit", async (e) => {
@@ -404,11 +486,13 @@
     const ms = el.min_sample && el.min_sample.value !== "" ? parseFloat(el.min_sample.value) : null;
     const pu = el.p_user_pct && el.p_user_pct.value !== "" ? parseFloat(el.p_user_pct.value) / 100.0 : null;
     const eh = el.est_hours && el.est_hours.value !== "" ? parseFloat(el.est_hours.value) : null;
+    const pm = el.premortem && el.premortem.value.trim() ? el.premortem.value.trim() : null;
     const body = { run_id: current.run_id, niche_label: f.dataset.label, theory: el.theory.value, hypothesis: el.hypothesis.value,
       metric: el.metric.value, threshold: parseFloat(el.threshold.value), deadline: el.deadline.value,
       sample_metric: el.sample_metric && el.sample_metric.value.trim() ? el.sample_metric.value.trim() : null,
       min_sample: ms, p_user: pu,
-      ship_plan: el.ship_plan && el.ship_plan.value.trim() ? el.ship_plan.value.trim() : null, est_hours: eh };
+      ship_plan: el.ship_plan && el.ship_plan.value.trim() ? el.ship_plan.value.trim() : null, est_hours: eh,
+      premortem: pm };
     const r = await fetch("/api/tests", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!r.ok) { $("#test-msg").textContent = (await r.json()).detail || "Couldn't save"; return; }
     $("#test-dialog").close();
@@ -432,6 +516,14 @@
       if (t.status === "open") act = `<div class="tact"><input type="number" step="any" placeholder="${esc(t.metric)}" data-val="${t.id}" aria-label="Result value">
           ${t.min_sample != null ? `<input type="number" step="any" placeholder="sample (${esc(t.sample_metric || "n")})" data-samp="${t.id}" aria-label="Sample reached">` : ""}
           <input type="number" step="0.5" placeholder="actual hrs" data-hrs="${t.id}" aria-label="Actual build hours" style="width:110px">
+          <select data-cause="${t.id}" aria-label="If killed, primary cause">
+            <option value="">cause if killed…</option>
+            <option value="market">Market / Assumption</option>
+            <option value="wedge">Product / Wedge</option>
+            <option value="distribution">Distribution</option>
+            <option value="execution">Execution / Bug</option>
+            <option value="chance">Chance / Noise</option>
+          </select>
           <input type="text" placeholder="notes (optional)" data-notes="${t.id}" aria-label="Notes"><button class="btn-ghost" data-close="${t.id}">Record result</button></div>`;
       else if (t.status === "pass" && t.traction == null) act = `<div class="tact"><span class="small">Did it reach traction later?</span>
           <button class="btn-ghost pass" data-trac="${t.id}" data-yes="1">Yes</button><button class="btn-ghost killb" data-trac="${t.id}" data-yes="0">No</button></div>`;
@@ -441,11 +533,14 @@
       const puTxt = t.p_user != null ? ` · your odds ${odds(t.p_user)}` : "";
       const hrsTxt = t.est_hours != null ? ` · build est ${t.est_hours}h${t.actual_hours != null ? ` → actual <b>${t.actual_hours}h</b>` : ""}` : "";
       const shipTxt = t.ship_plan ? `<div class="muted small">Ship plan: ${esc(t.ship_plan)}</div>` : "";
-      return `<li class="trow"><div class="thead"><b>${esc(t.niche_label)}</b> ${status}
+      const pmTxt = t.premortem ? `<div class="muted small">Pre-mortem: ${esc(t.premortem)}</div>` : "";
+      const causeTag = t.failure_cause ? ` <span class="tag tag-assume">cause: ${esc(t.failure_cause)}</span>` : "";
+      const nextAct = t.next_action ? `<div class="next-act">${esc(t.next_action)}</div>` : "";
+      return `<li class="trow"><div class="thead"><b>${esc(t.niche_label)}</b> ${status}${causeTag}
           <span class="tag ${t.intact ? "tag-measured" : "tag-low"}" title="Card hash ${esc(t.card_hash)}">${t.intact ? "locked ✓" : "edited!"}</span></div>
-        <div class="small">${esc(t.hypothesis)}</div>${shipTxt}
+        <div class="small">${esc(t.hypothesis)}</div>${shipTxt}${pmTxt}
         <div class="muted small">pass if ≥ ${t.threshold} ${esc(t.metric)} by ${esc(t.deadline)}${minSTxt}${puTxt}${hrsTxt}${t.result_value != null ? ` · got <b>${t.result_value}</b>` : ""}
-          ${post ? ` · odds ${odds(post.prior)} → <b>${odds(post.posterior)}</b>` : ""}</div>${act}${piv}</li>`;
+          ${post ? ` · odds ${odds(post.prior)} → <b>${odds(post.posterior)}</b>` : ""}</div>${nextAct}${act}${piv}</li>`;
     };
     $("#tests-body").innerHTML = head + (s.tests.length ? `<ul class="tests">${s.tests.map(row).join("")}</ul>`
       : `<p class="muted">No tests yet. Open a ranked niche and press “Start 14-day test”.</p>`);
@@ -456,8 +551,10 @@
       const sr = se && se.value !== "" ? parseFloat(se.value) : null;
       const he = $(`[data-hrs="${id}"]`);
       const ah = he && he.value !== "" ? parseFloat(he.value) : null;
+      const ce = $(`[data-cause="${id}"]`);
+      const fc = ce && ce.value ? ce.value : null;
       const r = await fetch(`/api/tests/${id}/result`, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ value: parseFloat(v), sample_reached: sr, actual_hours: ah, notes: $(`[data-notes="${id}"]`).value || null }) });
+        body: JSON.stringify({ value: parseFloat(v), sample_reached: sr, actual_hours: ah, failure_cause: fc, notes: $(`[data-notes="${id}"]`).value || null }) });
       if (!r.ok) alert((await r.json()).detail);
       openTests();
     }));
