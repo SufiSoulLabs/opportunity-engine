@@ -241,6 +241,55 @@ def score_supply_gate(query: str, total_results: int, items: list[dict]) -> dict
     }
 
 
+def _cached_atlassian_connect_keys() -> set[str]:
+    """Read legacy Connect app keys from already-loaded in-memory Atlassian cache (zero I/O)."""
+    try:
+        from .adapters import atlassian
+        out: set[str] = set()
+        for ls in atlassian._MEMO.values():
+            for l in ls:
+                if l.extra.get("connect"):
+                    out.add(l.id)
+        return out
+    except Exception:
+        return set()
+
+
+def parse_atlassian_search_addon(addon: dict, connect_keys: set[str] | None = None,
+                                 now: datetime | None = None) -> dict:
+    """Parse one /rest/2/addons?hosting=cloud hit using native 1-5* scale (post-May 2026) + staleness + Connect EOL."""
+    emb = addon.get("_embedded") or {}
+    rev = emb.get("reviews") or {}
+    dist = emb.get("distribution") or {}
+    stars = rev.get("averageStars")
+    rcount = int(rev.get("count") or 0)
+    # Atlassian migrated /rest/2/addons ratings to native 1-5* on May 20, 2026 — never inflate by 1.25x.
+    rating = round(float(stars), 2) if (stars is not None and rcount > 0) else None
+    now = now or datetime.now(timezone.utc)
+    stale = False
+    lm = emb.get("lastModified") or ""
+    if isinstance(lm, str) and len(lm) >= 10:
+        try:
+            dt = datetime.strptime(lm[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            stale = (now - dt).days > 365
+        except ValueError:
+            pass
+    key = addon.get("key") or ""
+    hosting = (addon.get("hosting") or {}).get("cloud") or {}
+    is_connect = bool((hosting.get("connect") and not hosting.get("forge")) or (connect_keys and key in connect_keys))
+    weak = bool((rating is not None and rating < 3.8) or stale or is_connect or rcount < 3)
+    alt = ((addon.get("_links") or {}).get("alternate") or {}).get("href") or ""
+    return {
+        "title": addon.get("name", ""),
+        "url": ("https://marketplace.atlassian.com" + alt) if alt.startswith("/") else alt,
+        "rating": rating,
+        "demand": dist.get("totalInstalls"),
+        "weak": weak,
+        "stale": stale,
+        "connect": is_connect,
+    }
+
+
 async def audit_live_supply(query: str, platform: str, client: httpx.AsyncClient | None = None) -> dict:
     """Query the live official marketplace search API and apply the deterministic Supply Gate."""
     trap, _ = is_free_info_trap(query)
@@ -261,28 +310,10 @@ async def audit_live_supply(query: str, platform: str, client: httpx.AsyncClient
             if r.status_code == 200:
                 d = r.json()
                 total = int(d.get("count", 0))
+                connect_keys = _cached_atlassian_connect_keys()
+                now = datetime.now(timezone.utc)
                 for a in (d.get("_embedded") or {}).get("addons") or []:
-                    emb = a.get("_embedded") or {}
-                    rev = emb.get("reviews") or {}
-                    dist = emb.get("distribution") or {}
-                    stars = rev.get("averageStars")
-                    rcount = rev.get("count") or 0
-                    # Cloud ratings are 0..4 in /rest/2/addons -> normalize to 5★ scale if <= 4.0
-                    rating = (float(stars) * 1.25) if (stars is not None and rcount > 0) else None
-                    if rating is not None and rating > 5.0:
-                        rating = float(stars)
-                    hosting = (a.get("hosting") or {}).get("cloud") or {}
-                    is_connect = bool(hosting.get("connect")) and not bool(hosting.get("forge"))
-                    weak = bool((rating is not None and rating < 3.8) or is_connect or rcount < 3)
-                    alt = ((a.get("_links") or {}).get("alternate") or {}).get("href") or ""
-                    items.append({
-                        "title": a.get("name", ""),
-                        "url": ("https://marketplace.atlassian.com" + alt) if alt.startswith("/") else alt,
-                        "rating": round(rating, 2) if rating is not None else None,
-                        "demand": dist.get("totalInstalls"),
-                        "weak": weak,
-                        "connect": is_connect,
-                    })
+                    items.append(parse_atlassian_search_addon(a, connect_keys, now))
         elif platform == "wordpress":
             search_q = re.sub(r"^\s*(wordpress|wp)\s+|\s+plugin$", "", query, flags=re.I).strip() or query
             url = ("https://api.wordpress.org/plugins/info/1.2/?action=query_plugins"

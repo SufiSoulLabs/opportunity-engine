@@ -131,6 +131,36 @@ def _clone_density(L: list[Listing]) -> float:
     return clones / len(L)
 
 
+# v5.5: Solo-AI buildability diagnostic (BigIdeasDB buildability principle — strictly diagnostic)
+_BUILD_HEAVY = (
+    "two-way", "sync", "migration", "migrate", "backup", "restore", "sso", "saml", "oauth",
+    "ldap", "active directory", "security", "vulnerability", "vulnerabilities", "compliance",
+    "audit", "crm", "salesforce", "hubspot", "zendesk", "helpdesk", "erp", "accounting",
+    "connector", "continuous integration", "ci/cd", "deployments", "mobile", "video", "email server",
+)
+_BUILD_FAST = (
+    "dashboard", "chart", "charts", "gadget", "gadgets", "report", "reports", "export",
+    "pdf", "csv", "excel", "poker", "estimation", "capacity", "time tracking", "timesheet",
+    "worklog", "tracker", "dependency", "dependencies", "links", "checklist", "template",
+    "templates", "board", "boards", "kanban", "calendar", "table", "tables", "field",
+    "fields", "macro", "diagram", "diagramming", "math", "latex", "equations", "theme",
+    "themes", "style", "styles", "calculator", "form", "forms", "timer", "okr",
+)
+
+
+def classify_buildability(niche: Niche, platform: str) -> tuple[str, str]:
+    """Estimate solo+AI MVP build complexity (FAST 1-2d | MEDIUM 1w | HEAVY weeks) from niche terms."""
+    text = f"{niche.label} {' '.join(niche.keywords or [])}".lower()
+    heavy_hits = [w for w in _BUILD_HEAVY if _has_word(text, w)]
+    fast_hits = [w for w in _BUILD_FAST if _has_word(text, w)]
+    if heavy_hits:
+        return ("HEAVY", f"Heavy infra / external sync or compliance ({', '.join(heavy_hits[:3])}) — weeks + higher maintenance")
+    if fast_hits or platform == "apify":
+        why = f"UI / reporting / workflow layer over native data ({', '.join(fast_hits[:3])})" if fast_hits else "Single-script actor build"
+        return ("FAST", f"{why} — ideal 1-2 day solo+AI MVP")
+    return ("MEDIUM", "Moderate custom workflow — ~1 week solo+AI MVP")
+
+
 def measure(niche: Niche, platform: str) -> dict:
     L = niche.listings
     for l in L:
@@ -225,6 +255,9 @@ def measure(niche: Niche, platform: str) -> dict:
             m["trending_count"] = sum(1 for l in L if l.extra.get("trending_rank"))
             m["top_grossing_count"] = sum(1 for l in L if l.extra.get("top_grossing_rank"))
             m["top_grossing_share"] = dshare(lambda l: bool(l.extra.get("top_grossing_rank")))
+            top5_ls = top10[:5]
+            m["free_top5_share"] = (round(sum(1 for l in top5_ls if l.extra.get("payment") == "free") / len(top5_ls), 3)
+                                    if top5_ls else None)
         else:
             m["new_entrant_share"] = dshare(
                 lambda l: l.extra.get("users_total", 0) <= 1.5 * max(l.extra.get("users90", 0), 1))
@@ -243,6 +276,10 @@ def measure(niche: Niche, platform: str) -> dict:
                       if l.extra.get("pricing", {}).get("model", "FREE") != "FREE"]
             per_use = sum(1 for pm in paid_m if pm in ("PAY_PER_EVENT", "PRICE_PER_DATASET_ITEM"))
             m["per_usage_only"] = bool(len(paid_m) >= 3 and (per_use / len(paid_m)) >= 0.80)
+
+    b_tier, b_reason = classify_buildability(niche, platform)
+    m["buildability"] = b_tier
+    m["buildability_reason"] = b_reason
 
     level, words = platform_risk(niche, platform)
     m["platform_risk"] = level

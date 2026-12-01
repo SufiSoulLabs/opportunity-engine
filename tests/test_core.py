@@ -870,3 +870,96 @@ def test_deepdive_and_query_audit_api_endpoints(tmp_db, monkeypatch):
 
     r3 = client.get("/api/tests/draft", params={"run_id": "r1", "label": "forms · contact", "theory": "Custom theory", "hypothesis": "Custom hyp"})
     assert r3.status_code == 200 and r3.json()["theory"] == "Custom theory" and r3.json()["hypothesis"] == "Custom hyp"
+
+
+# ---------------------------------------------------------------------------
+# v5.5: 5-star fix, sentiment decay, cross-incumbent breadth, buildability, pricing corridor
+# ---------------------------------------------------------------------------
+def test_atlassian_live_supply_uses_native_5star_scale_and_staleness():
+    from app import buyer_intent as bi
+    tempo = {
+        "key": "tempo-cap",
+        "name": "Capacity Planner | Tempo",
+        "_links": {"alternate": {"href": "/apps/tempo"}},
+        "_embedded": {
+            "reviews": {"averageStars": 3.65625, "count": 200},
+            "distribution": {"totalInstalls": 9119},
+            "lastModified": "2026-11-19T17:07:57Z",
+        },
+    }
+    parsed = bi.parse_atlassian_search_addon(tempo, now=NOW)
+    assert parsed["rating"] == pytest.approx(3.66)
+    assert parsed["weak"] is True and parsed["stale"] is False
+
+    stale_app = {
+        "key": "old-app",
+        "name": "Old Healthy App",
+        "_links": {"alternate": {"href": "/apps/old"}},
+        "_embedded": {
+            "reviews": {"averageStars": 4.6, "count": 40},
+            "distribution": {"totalInstalls": 500},
+            "lastModified": "2023-05-01T00:00:00Z",
+        },
+    }
+    p2 = bi.parse_atlassian_search_addon(stale_app, now=NOW)
+    assert p2["rating"] == pytest.approx(4.6) and p2["stale"] is True and p2["weak"] is True
+
+
+def test_sentiment_decay_and_bleeding_incumbent_flag():
+    from app import reviews
+    # Lifetime 4.5★ app suddenly getting 1-2★ reviews in last 90 days -> bleeding_incumbents=True
+    n = Niche(0, "capacity", ["capacity"], [wp("p1", 10_000, 4.5, 100, 10)])
+    metrics.measure(n, "wordpress")
+    recent_date = (NOW - timedelta(days=30)).strftime("%Y-%m-%d")
+    revs = {"p1": [
+        {"rating": 1, "date": recent_date, "title": "1★", "body": "Broke after update and price doubled."},
+        {"rating": 2, "date": recent_date, "title": "2★", "body": "Slow and confusing after redesign."},
+        {"rating": 1, "date": recent_date, "title": "1★", "body": "Crashes every sprint planning session."},
+        {"rating": 2, "date": recent_date, "title": "2★", "body": "Missing CSV export now paywalled."},
+        {"rating": 3, "date": recent_date, "title": "3★", "body": "Used to love it, now buggy and expensive."},
+    ]}
+    out = reviews.mine(n, revs)
+    assert out["recent_rating_180d"] == pytest.approx(1.8)
+    assert out["sentiment_delta"] <= -2.0
+    assert out["bleeding_incumbents"] is True
+    assert any("Bleeding incumbents" in g for g in reviews.structural_gaps(n, "atlassian"))
+
+
+def test_cross_incumbent_complaint_breadth():
+    from app import reviews
+    n = Niche(0, "charts", ["charts"], [wp("p1", 10_000, 3.5, 20, 10), wp("p2", 8_000, 3.6, 20, 10), wp("p3", 5_000, 3.7, 20, 10)])
+    metrics.measure(n, "wordpress")
+    revs = {
+        "p1": [{"rating": 1, "title": "Broken", "body": "App crashes with error on load."}],
+        "p2": [{"rating": 2, "title": "Buggy", "body": "Constant bug and broken charts after update."}],
+        "p3": [{"rating": 1, "title": "Errors", "body": "Stopped working with fatal error today."}],
+    }
+    out = reviews.mine(n, revs)
+    top_t = out["themes"][0]
+    assert top_t["apps_affected"] == 3 and top_t["apps_total"] == 3
+    assert any("Systemic pain across rivals" in g for g in reviews.structural_gaps(n, "atlassian"))
+
+
+def test_solo_ai_buildability_classifier():
+    fast_n = Niche(0, "time tracking · resource · capacity", ["time tracking", "capacity"], [wp(f"f{i}", 10_000, 3.5, 20, 10) for i in range(4)])
+    heavy_n = Niche(1, "two-way · sync · integration", ["two-way", "sync"], [wp(f"h{i}", 10_000, 3.5, 20, 10) for i in range(4)])
+    metrics.measure(fast_n, "atlassian")
+    metrics.measure(heavy_n, "atlassian")
+    assert fast_n.metrics["buildability"] == "FAST"
+    assert heavy_n.metrics["buildability"] == "HEAVY"
+
+
+def test_pricing_corridor_and_free_top5_share():
+    from app import reviews
+    ls = [
+        Listing("atlassian", f"k{i}", f"App {i}", f"capacity tool {i}", "u", f"v{i}", 500 - i * 50, 3.6, 20,
+                last_updated=NOW - timedelta(days=20), added=NOW - timedelta(days=400),
+                extra={"payment": "atlassian", "connect": False})
+        for i in range(5)
+    ]
+    n = Niche(0, "capacity", ["capacity"], ls)
+    metrics.measure(n, "atlassian")
+    n.metrics["price_min_25u"] = 65.0
+    n.metrics["price_max_25u"] = 180.0
+    assert n.metrics["free_top5_share"] == 0.0
+    assert any("High price floor" in g for g in reviews.structural_gaps(n, "atlassian"))

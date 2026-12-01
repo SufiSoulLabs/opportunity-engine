@@ -256,6 +256,9 @@ async def run(url: str, focus: Optional[str], max_listings: Optional[int],
             vals = sorted(prices[l.id] for l in n.listings if l.id in prices)
             if vals:
                 n.metrics["measured_price_25u"] = vals[len(vals) // 2]
+                n.metrics["price_min_25u"] = round(vals[0], 2)
+                n.metrics["price_max_25u"] = round(vals[-1], 2)
+                n.metrics["price_count"] = len(vals)
         n_priced = sum(1 for n in passed if n.metrics.get("measured_price_25u"))
         progress(f"Measured real 25-seat monthly prices for {n_priced}/{len(passed)} surviving niches")
 

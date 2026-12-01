@@ -420,13 +420,14 @@ async def recent_reviews(keys: list[str], limit: int = 30) -> dict[str, list[dic
                     stars = int(rv.get("stars") or 5)
                     txt = _clean(rv.get("review"))
                     responded = bool((rv.get("_embedded") or {}).get("response"))
+                    rdate = (rv.get("date") or "")[:10] or None
                     if stars <= 3 and len(txt) < 15:
                         # Still count rating & response stats even if review text is empty
                         revs.append({"title": f"{stars}★ review", "body": txt, "rating": stars,
-                                     "responded": responded, "has_text": False})
+                                     "date": rdate, "responded": responded, "has_text": False})
                     else:
                         revs.append({"title": f"{stars}★ review", "body": txt, "rating": stars,
-                                     "responded": responded, "has_text": bool(txt)})
+                                     "date": rdate, "responded": responded, "has_text": bool(txt)})
                 if revs:
                     out[key] = revs
             except Exception:

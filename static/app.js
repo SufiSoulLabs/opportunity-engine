@@ -284,6 +284,21 @@
     const tierCls = tier === "Tier A" ? "tag-high" : tier === "Tier B" ? "tag-measured" : "tag-assume";
     const tierTxt = tier === "Tier A" ? "Tier A · Tied" : (tier || "");
     const tierTip = "Niche-selection AUC ceiling is ~0.65 — treat Tier A contenders as a tied pool; product wedge & execution decide the winner.";
+    const buildBadge = m.buildability === "FAST"
+      ? `<span class="tag tag-high" title="${esc(m.buildability_reason || "")}">1–2d build</span>`
+      : m.buildability === "HEAVY"
+      ? `<span class="tag tag-low" title="${esc(m.buildability_reason || "")}">heavy build</span>`
+      : m.buildability === "MEDIUM"
+      ? `<span class="tag tag-assume" title="${esc(m.buildability_reason || "")}">1w build</span>` : "";
+    const freeSub = m.free_top5_share != null ? ` · ${Math.round(m.free_top5_share * 5)}/5 free` : "";
+    const priceBadge = e.price_measured
+      ? (m.price_min_25u != null && m.price_max_25u != null && m.price_max_25u > m.price_min_25u
+        ? `<span class="tag tag-measured">price: $${Math.round(m.price_min_25u)}–$${Math.round(m.price_max_25u)}/mo (med $${Math.round(e.measured_price_25u)}${freeSub})</span>`
+        : `<span class="tag tag-measured">measured price: $${Math.round(e.measured_price_25u)}/mo (25 seats${freeSub})</span>`)
+        + ` <span class="tag tag-assume">paid-site share is an assumption</span>`
+      : `<span class="tag tag-assume">revenue/user is an assumption</span>`;
+    const bleedTag = un.bleeding_incumbents && un.sentiment_delta != null
+      ? ` <span class="tag tag-low" title="Recent 180d rating ${un.recent_rating_180d}★ vs ${un.lifetime_rating}★ lifetime (${un.recent_reviews_180d} recent reviews)">Δ ${un.sentiment_delta.toFixed(1)}★ (180d)</span>` : "";
     return `<article class="card">
       <div class="card-head">
         <div class="rank rank-wrap" title="${tierTip}">
@@ -295,7 +310,7 @@
             ${[1, 2, 3, 4, 5].map((k) => `<button type="button" class="blind-btn" data-blind-score="${k}" data-label="${esc(n.label)}">${k}</button>`).join("")}
             <span class="muted small blind-saved"></span></div>
         </div>
-        <div class="head-right">${laneBadge}${tgTag}${tnTag}${unstTag}${conf(m.confidence)}<span class="tag tag-measured">measured</span>
+        <div class="head-right">${laneBadge}${buildBadge}${tgTag}${tnTag}${unstTag}${conf(m.confidence)}<span class="tag tag-measured">measured</span>
           ${engSub}<span class="stability">top-3 in <b>${pct(e.top_k_stability)}</b> of sims</span></div>
       </div>
       <div class="metrics">
@@ -312,7 +327,7 @@
           <span class="times">×</span>
           <div><span class="k">MRR if it works</span><b>${usd(e.if_works_mrr_p50)}</b><span class="muted small">${usd(e.if_works_mrr_p10)}–${usd(e.if_works_mrr_p90)} · ${esc(e.payoff_source || "")}${e.exit_value_p50 ? ` · sale ≈ ${usd(e.exit_value_p50)} (3.9× profit · assumption)` : ""}</span></div>
         </div>` : ""}
-        <div class="ev-top"><span class="ev-label">Expected MRR (risk-weighted) ${e.price_measured ? `<span class="tag tag-measured">measured price: $${Math.round(e.measured_price_25u)}/mo (25 seats)</span> <span class="tag tag-assume">paid-site share is an assumption</span>` : `<span class="tag tag-assume">revenue/user is an assumption</span>`}</span>
+        <div class="ev-top"><span class="ev-label">Expected MRR (risk-weighted) ${priceBadge}</span>
           <span class="ev-nums">P10 ${usd(e.mrr_p10)} · <b class="up">P25 ${usd(e.mrr_p25)}</b> · P50 ${usd(e.mrr_p50)} · P90 ${usd(e.mrr_p90)}</span></div>
         ${rangeBar(e, lo, hi)}
       </div>
@@ -321,8 +336,8 @@
           <h3>Wedge</h3><p class="wedge">${esc(pb.wedge || "")}</p>
           ${n.structural_gaps.length ? `<h3>Gap evidence</h3><ul class="gaps">${n.structural_gaps.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
           ${waHtml}
-          ${themes.length ? `<h3>Complaints in ${un.negative_reviews} fixable negative reviews ${isLlm ? `<span class="tag tag-assume">LLM-inferred</span>` : ""}<span class="muted small">${extNote}${repSub}</span></h3>` +
-            themes.slice(0, 3).map((t) => `<div class="theme"><div class="theme-head"><span>${esc(t.theme)}</span><span class="muted">${pct(t.share)}</span></div>
+          ${themes.length ? `<h3>Complaints in ${un.negative_reviews} fixable negative reviews${bleedTag} ${isLlm ? `<span class="tag tag-assume">LLM-inferred</span>` : ""}<span class="muted small">${extNote}${repSub}</span></h3>` +
+            themes.slice(0, 3).map((t) => `<div class="theme"><div class="theme-head"><span>${esc(t.theme)}</span><span class="muted">${pct(t.share)}${t.apps_total >= 2 && t.apps_affected ? ` · ${t.apps_affected}/${t.apps_total} leaders` : ""}</span></div>
               <div class="bar"><i style="width:${Math.round(t.share * 100)}%"></i></div>${t.quotes && t.quotes[0] ? `<p class="quote">“${esc(t.quotes[0])}”</p>` : ""}</div>`).join("") : ""}
           ${n.flags.length ? `<h3>Flags</h3><ul class="flags">${n.flags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : ""}
         </div>
