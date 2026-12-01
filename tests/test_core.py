@@ -1261,3 +1261,102 @@ def test_v60_api_endpoints_suites_recs_and_launch_audit(tmp_db):
     })
     assert rp.status_code == 200 and "distinctiveness" in rp.json()
 
+
+def test_v70_judo_shield_and_team_visibility():
+    from app import launch_optimizer
+    giant_mp = _v60_sample_niche("poker · planning · estimation", lane="safe_entry", build="FAST")
+    giant_mp["metrics"]["measured_price_25u"] = 95.0
+    giant_mp["metrics"]["leader"] = {"title": "Agile Poker Enterprise", "demand": 8000}
+    m1 = launch_optimizer.strategic_moat_signals(giant_mp, "atlassian")
+    assert m1["judo_shield"]["tier"] == "HIGH"
+    assert m1["team_visibility"]["tier"] == "TEAM-VISIBLE"
+
+    small_adm = {
+        "label": "audit · backup · cleanup",
+        "keywords": ["audit", "backup", "cleanup"],
+        "metrics": {"leader": {"title": "Tiny Audit Log", "demand": 300}, "measured_price_25u": 25.0},
+        "competitors": [{"title": "Tiny Audit Log", "demand": 300}],
+    }
+    m2 = launch_optimizer.strategic_moat_signals(small_adm, "atlassian")
+    assert m2["judo_shield"]["tier"] == "LOW"
+    assert m2["team_visibility"]["tier"] == "ADMIN-ONLY"
+
+    m_wp = launch_optimizer.strategic_moat_signals(giant_mp, "wordpress")
+    assert m_wp["team_visibility"]["tier"] == "WP-POLICY-CAP"
+
+
+def test_v70_activation_and_pricing_blueprint():
+    from app import launch_optimizer
+    n = _v60_sample_niche("time tracking · resource · capacity")
+    n["metrics"]["measured_price_25u"] = 100.0
+    n["metrics"]["price_min_25u"] = 45.0
+    n["metrics"]["price_max_25u"] = 180.0
+    bp = launch_optimizer.cold_start_blueprint(n, "atlassian")
+    ap = bp["activation_and_pricing"]
+    assert len(ap["day1_activation"]["endowed_checklist"]) == 3
+    assert "33% done" in ap["day1_activation"]["endowed_checklist"][0]
+    assert "$45/mo" in ap["pricing_architecture"]["paid_anchor"]
+    assert "$45–$180/mo" in ap["pricing_architecture"]["corridor"]
+
+
+def test_v70_thompson_allocator_exploit_vs_explore():
+    from app import allocator
+    untested = [
+        _v60_sample_niche("poker · planning · estimation", lane="safe_entry", build="FAST", mrr=2200.0, rank=1),
+        _v60_sample_niche("dependency · links · dependencies", lane="safe_entry", build="FAST", mrr=2600.0, rank=2),
+    ]
+
+    # Case 1: Live app near 3-review cliff with strong early installs -> EXPLOIT
+    res_ex = allocator.recommend_next_sprint(
+        [{"name": "SprintCap", "niche_label": "time tracking · resource · capacity",
+          "installs": 32, "reviews": 2, "sprints_spent": 1, "p_prior": 0.06, "if_works_mrr": 3500.0, "d7_activation_pct": 42.0}],
+        untested, "atlassian",
+    )
+    assert res_ex["recommendation"] == "EXPLOIT"
+    assert res_ex["arms"][0]["win_share"] > 0.55
+
+    # Case 2: Stalled app after 3 sprints with 4 installs & 0 reviews -> EXPLORE fresh niche
+    res_st = allocator.recommend_next_sprint(
+        [{"name": "StalledApp", "niche_label": "audit · cleanup",
+          "installs": 4, "reviews": 0, "sprints_spent": 3, "p_prior": 0.05, "if_works_mrr": 2000.0}],
+        untested, "atlassian",
+    )
+    assert res_st["recommendation"] == "EXPLORE"
+    assert res_st["arms"][0]["action"] == "EXPLORE"
+
+    # Case 3: Zero live apps yet -> EXPLORE Shot #1
+    res_empty = allocator.recommend_next_sprint([], untested, "atlassian")
+    assert res_empty["recommendation"] == "EXPLORE"
+
+
+def test_v70_api_allocator_and_launch_recs(tmp_db):
+    from fastapi.testclient import TestClient
+    from app import main, store
+    run_payload = {
+        "run_id": "r70",
+        "platform": "atlassian",
+        "ranked": [
+            _v60_sample_niche("poker · planning · estimation", lane="safe_entry", build="FAST", mrr=2200.0, rank=1),
+            _v60_sample_niche("time tracking · resource · capacity", lane="safe_entry", build="MEDIUM", mrr=4200.0, rank=2),
+        ],
+    }
+    store.save_run("r70", "https://marketplace.atlassian.com", "atlassian", "Atlassian Cloud", 100, run_payload)
+    client = TestClient(main.app)
+
+    rr = client.get("/api/launch-recs", params={"run_id": "r70", "label": "poker · planning · estimation"})
+    assert rr.status_code == 200
+    body = rr.json()
+    assert "judo_shield" in body["moat_signals"]
+    assert "activation_and_pricing" in body["blueprint"]
+
+    ga = client.get("/api/allocator", params={"platform": "atlassian", "run_id": "r70"})
+    assert ga.status_code == 200 and ga.json()["recommendation"] == "EXPLORE"
+
+    pa = client.post("/api/allocator", json={
+        "platform": "atlassian",
+        "run_id": "r70",
+        "live_apps": [{"name": "SprintCap", "niche_label": "time tracking · resource · capacity", "installs": 40, "reviews": 2, "sprints_spent": 1, "if_works_mrr": 4200.0}],
+    })
+    assert pa.status_code == 200 and pa.json()["recommendation"] == "EXPLOIT"
+
+

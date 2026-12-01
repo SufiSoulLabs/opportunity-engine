@@ -122,14 +122,36 @@
     $("#cards").querySelectorAll(".launch-det").forEach((det) => wireLaunchDrawer(det, res));
   }
 
-  function renderBlueprintHtml(bp) {
-    if (!bp) return "";
-    const lu = bp.lead_user_method || {};
-    const rc = bp.review_cliff_spec || {};
+  function renderBlueprintHtml(bp, moat) {
+    if (!bp && !moat) return "";
+    const lu = (bp && bp.lead_user_method) || {};
+    const rc = (bp && bp.review_cliff_spec) || {};
+    const ap = (bp && bp.activation_and_pricing) || {};
+    const act = ap.day1_activation || {};
+    const pr = ap.pricing_architecture || {};
+    const js = (moat && moat.judo_shield) || null;
+    const tv = (moat && moat.team_visibility) || null;
+    const jCls = js && js.tier === "HIGH" ? "tag-high" : js && js.tier === "MODERATE" ? "tag-assume" : "tag-low";
+    const tCls = tv && tv.tier === "TEAM-VISIBLE" ? "tag-high" : tv && tv.tier === "ADMIN-ONLY" ? "tag-low" : "tag-assume";
+    const moatHtml = (js || tv) ? `
+      <div class="moat-grid">
+        ${js ? `<div class="moat-card"><div><b>Judo Shield</b> <span class="tag ${jCls}">${esc(js.tier)}</span> <span class="muted small">Game Theory · 1.97×</span></div><span>${esc(js.note)}</span></div>` : ""}
+        ${tv ? `<div class="moat-card"><div><b>Team Visibility (R₀)</b> <span class="tag ${tCls}">${esc(tv.tier)}</span> <span class="muted small">Epidemiology · 2.77×</span></div><span>${esc(tv.note)}</span></div>` : ""}
+      </div>` : "";
     const targetsHtml = (lu.targets || []).length
       ? `<ul class="dd-threads">${lu.targets.map((t) => `<li><span><b>${esc(t.source)}</b>: ${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.title)}</a>` : esc(t.title)}</span><span class="tag tag-measured">${esc(t.signal)}</span></li>`).join("")}</ul>`
       : `<p class="muted small" style="margin:0">${esc(lu.fallback_hint || "")}</p>`;
+    const actHtml = (act.endowed_checklist || []).length ? `
+      <div class="bp-box">
+        <h4>Day-1 Activation &amp; Pricing Sheet <span class="tag tag-measured">Endowed Progress · Mechanism Design</span></h4>
+        <p class="small" style="margin:0"><b>Infant-Mortality Shield (${esc(act.ttfv_target || "< 2 min")}):</b> ${esc(act.why || "")}</p>
+        <ol class="next" style="margin:0">${act.endowed_checklist.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>
+        <p class="small" style="margin:4px 0 0"><b>Price Corridor:</b> ${esc(pr.corridor || "")} <b>Paid Anchor:</b> ${esc(pr.paid_anchor || "")}</p>
+        <p class="small muted" style="margin:0"><b>Value-Moment Gate:</b> ${esc(pr.upgrade_gate || "")}</p>
+      </div>` : "";
     return `
+      ${moatHtml}
+      ${actHtml}
       <div class="bp-box">
         <h4>Lead-User Co-Build Pack <span class="tag tag-measured">von Hippel MIT</span></h4>
         <p class="small" style="margin:0">${esc(lu.goal || "")}</p>
@@ -188,8 +210,8 @@
         chipsEl.innerHTML = `<span class="muted small">Target ${esc((d.categories && d.categories.kind) || "categories")} (${d.categories.target_min}–${d.categories.target_max}):</span>` +
           allChips.map((c, idx) => `<button type="button" class="cat-chip ${idx < (d.categories.target_max || 3) ? "on" : ""}" data-cat-val="${esc(c.name)}" title="${c.winner_hits ? `${c.winner_hits} winner hits` : `${c.app_hits} niche hits`}">${esc(c.name)}</button>`).join("");
         chipsEl.querySelectorAll(".cat-chip").forEach((ch) => ch.addEventListener("click", () => ch.classList.toggle("on")));
-        if (bpEl && d.blueprint) {
-          bpEl.innerHTML = renderBlueprintHtml(d.blueprint);
+        if (bpEl && (d.blueprint || d.moat_signals)) {
+          bpEl.innerHTML = renderBlueprintHtml(d.blueprint, d.moat_signals);
           bindCopy(bpEl);
         }
       } catch (_) {
@@ -232,8 +254,8 @@
             <span class="muted">${esc(c.detail)}</span>
           </li>`).join("")}</ul>
         <p class="muted small" style="margin:4px 0 0">${esc(d.honesty_note || "")}</p>`;
-      if (bpEl && d.blueprint) {
-        bpEl.innerHTML = renderBlueprintHtml(d.blueprint);
+      if (bpEl && (d.blueprint || d.moat_signals)) {
+        bpEl.innerHTML = renderBlueprintHtml(d.blueprint, d.moat_signals);
         bindCopy(bpEl);
       }
     });
@@ -742,7 +764,8 @@
           ${post ? ` · odds ${odds(post.prior)} → <b>${odds(post.posterior)}</b>` : ""}</div>${nextAct}${act}${piv}</li>`;
     };
     $("#tests-body").innerHTML = head + (s.tests.length ? `<ul class="tests">${s.tests.map(row).join("")}</ul>`
-      : `<p class="muted">No tests yet. Open a ranked niche and press “Start 14-day test”.</p>`);
+      : `<p class="muted">No tests yet. Open a ranked niche and press “Start 14-day test”.</p>`)
+      + `<div id="allocator-box" class="alloc-box"><span class="muted small">Loading Exploit-vs-Explore sprint allocator…</span></div>`;
     $("#tests-body").querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", async () => {
       const id = b.dataset.close, v = $(`[data-val="${id}"]`).value;
       if (v === "") return;
@@ -763,6 +786,65 @@
       openTests();
     }));
     if (!$("#tests-dialog").open) $("#tests-dialog").showModal();
+
+    // v7.0 Operations Research / RL — Thompson Sampling Exploit-vs-Explore Allocator
+    const plat = (current && current.platform) || (s.tests[0] && s.tests[0].platform) || "atlassian";
+    const rid = current && current.run_id ? `&run_id=${encodeURIComponent(current.run_id)}` : "";
+    const drawAllocator = (al) => {
+      const box = $("#allocator-box");
+      if (!box || !al) return;
+      const firstLive = (al.arms || []).find((a) => a.action === "EXPLOIT");
+      const defName = (firstLive && firstLive.label) || (s.tests[0] && s.tests[0].niche_label) || "App #1";
+      const defInst = firstLive && firstLive.inputs ? firstLive.inputs.installs : 0;
+      const defRev = firstLive && firstLive.inputs ? firstLive.inputs.reviews : 0;
+      const defSpr = firstLive && firstLive.inputs ? firstLive.inputs.sprints_spent : 1;
+      const defAct = firstLive && firstLive.inputs && firstLive.inputs.d7_activation_pct != null ? firstLive.inputs.d7_activation_pct : "";
+      const rCls = al.recommendation === "EXPLOIT" ? "tag-high" : "tag-measured";
+      box.innerHTML = `
+        <h3>Next 2-Week Sprint: Exploit vs. Explore <span class="tag ${rCls}">${esc(al.recommendation)}</span> <span class="tag tag-assume">Thompson Sampling · RL</span></h3>
+        <p class="small" style="margin:0"><b>${esc(al.headline || "")}</b></p>
+        ${(al.arms || []).length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Action</th><th>App / Niche</th><th>Win share</th><th>Odds</th><th>2-wk EV</th><th>Why</th></tr></thead><tbody>`
+          + al.arms.map((a) => `<tr>
+              <td><span class="tag ${a.action === "EXPLOIT" ? "tag-high" : "tag-measured"}">${esc(a.action)}</span></td>
+              <td><b>${esc(a.label)}</b></td>
+              <td class="num"><b>${Math.round(a.win_share * 100)}%</b></td>
+              <td class="num">${odds(a.posterior_odds)}</td>
+              <td class="num">${usd(a.expected_sprint_ev)}</td>
+              <td class="wrap small">${esc(a.reason)}</td>
+            </tr>`).join("") + `</tbody></table></div>` : ""}
+        <div class="alloc-form">
+          <label class="small muted">App <input type="text" data-al-name value="${esc(defName)}" placeholder="Live app name"></label>
+          <label class="small muted">Installs <input type="number" min="0" data-al-inst value="${defInst}" style="width:76px"></label>
+          <label class="small muted">Reviews <input type="number" min="0" data-al-rev value="${defRev}" style="width:62px"></label>
+          <label class="small muted">Sprints <input type="number" min="1" data-al-spr value="${defSpr}" style="width:62px"></label>
+          <label class="small muted">D7 % <input type="number" min="0" max="100" data-al-act value="${defAct}" placeholder="opt" style="width:68px"></label>
+          <button type="button" class="btn-ghost pass" id="al-recalc">Re-allocate</button>
+        </div>
+        <p class="muted small" style="margin:0">${esc(al.honesty_note || "")}</p>`;
+      const btn = $("#al-recalc");
+      if (btn) btn.addEventListener("click", async () => {
+        const nm = box.querySelector("[data-al-name]").value.trim() || defName;
+        const inst = parseFloat(box.querySelector("[data-al-inst]").value || "0") || 0;
+        const rev = parseInt(box.querySelector("[data-al-rev]").value || "0", 10) || 0;
+        const spr = Math.max(1, parseInt(box.querySelector("[data-al-spr]").value || "1", 10) || 1);
+        const actRaw = box.querySelector("[data-al-act]").value;
+        const actVal = actRaw !== "" ? parseFloat(actRaw) : null;
+        const r = await fetch("/api/allocator", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            platform: plat,
+            run_id: (current && current.run_id) || null,
+            live_apps: [{ name: nm, niche_label: nm, installs: inst, reviews: rev, sprints_spent: spr, d7_activation_pct: actVal }],
+          }),
+        });
+        if (r.ok) drawAllocator(await r.json());
+      });
+    };
+    fetch(`/api/allocator?platform=${encodeURIComponent(plat)}${rid}`)
+      .then((r) => r.ok ? r.json() : null)
+      .then((al) => { if (al) drawAllocator(al); })
+      .catch(() => {});
   }
 
   async function openHistory() {

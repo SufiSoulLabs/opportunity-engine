@@ -227,6 +227,70 @@ async def positioning(req: PositioningReq):
         raise HTTPException(400, str(e))
 
 
+class AllocatorApp(BaseModel):
+    name: str
+    niche_label: Optional[str] = None
+    installs: float = 0.0
+    reviews: int = 0
+    sprints_spent: int = 1
+    p_prior: float = 0.06
+    if_works_mrr: float = 2500.0
+    d7_activation_pct: Optional[float] = None
+
+
+class AllocatorReq(BaseModel):
+    platform: str = "atlassian"
+    run_id: Optional[str] = None
+    live_apps: Optional[list[AllocatorApp]] = None
+
+
+def _default_live_apps_and_untested(platform: str, run_id: Optional[str] = None) -> tuple[list[dict], list[dict], bool]:
+    runs = store.list_runs()
+    run = store.get_run(run_id) if run_id else None
+    if not run:
+        match = next((r for r in runs if r["platform"] == platform), None)
+        if not match and runs:
+            match = runs[0]
+            platform = match["platform"]
+        run = store.get_run(match["run_id"]) if match else None
+    ranked = (run or {}).get("ranked") or []
+    mrr_by_lbl = {n["label"].lower(): float((n.get("ev") or {}).get("if_works_mrr_p50") or 2500.0) for n in ranked}
+
+    tests = store.list_tests(platform)
+    has_bh = any(t.get("traction_reached") == 1 or t.get("traction_reached") is True for t in tests)
+    live = []
+    for t in tests:
+        if t.get("status") in ("open", "pass"):
+            lbl = t.get("niche_label") or "Live Test"
+            inst = float(t.get("result_value") or 0.0)
+            live.append({
+                "name": lbl,
+                "niche_label": lbl,
+                "installs": inst,
+                "reviews": 0,
+                "sprints_spent": 1,
+                "p_prior": float(t.get("p_engine") or 0.06),
+                "if_works_mrr": mrr_by_lbl.get(lbl.lower(), 2500.0),
+                "d7_activation_pct": None,
+            })
+    return live, ranked, has_bh
+
+
+@app.get("/api/allocator")
+async def get_allocator(platform: str = "atlassian", run_id: Optional[str] = None):
+    from . import allocator
+    live, ranked, has_bh = _default_live_apps_and_untested(platform, run_id)
+    return allocator.recommend_next_sprint(live, ranked, platform, has_beachhead=has_bh)
+
+
+@app.post("/api/allocator")
+async def post_allocator(req: AllocatorReq):
+    from . import allocator
+    live_default, ranked, has_bh = _default_live_apps_and_untested(req.platform, req.run_id)
+    live = [a.model_dump() for a in req.live_apps] if req.live_apps is not None else live_default
+    return allocator.recommend_next_sprint(live, ranked, req.platform, has_beachhead=has_bh)
+
+
 @app.get("/api/launch-recs")
 async def launch_recs(run_id: str, label: str):
     from . import launch_optimizer
@@ -238,6 +302,7 @@ async def launch_recs(run_id: str, label: str):
         "platform": plat,
         "has_beachhead": _platform_has_beachhead(plat),
         "categories": launch_optimizer.recommend_categories(n, plat),
+        "moat_signals": launch_optimizer.strategic_moat_signals(n, plat),
         "blueprint": launch_optimizer.cold_start_blueprint(n, plat, dd),
     }
 
